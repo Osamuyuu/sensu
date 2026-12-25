@@ -33,8 +33,10 @@
 
 #if JUCE_MAC
 int sensuHostResetAudioUnit (void* audioUnit);       // tools/SensuHostAU.cpp: AudioUnitReset, returns its OSStatus
+int sensuHostSetAudioUnitOffline (void* audioUnit, bool offline);
 #else
 static int sensuHostResetAudioUnit (void*) { return -1; }   // there are no Audio Units to host here
+static int sensuHostSetAudioUnitOffline (void*, bool) { return -1; }
 #endif
 #if JUCE_WINDOWS
 std::vector<std::string> sensuHostArguments();       // tools/SensuHostArgs.cpp
@@ -231,6 +233,9 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     }
 
     inst->setNonRealtime (! realtime);
+    if (auto* au = inst->getAudioUnitClient())
+        if (const int e = sensuHostSetAudioUnitOffline (au->getAudioUnitHandle(), ! realtime); e != 0)
+            say ("FAILED: the Audio Unit does not take the offline property, error " + String (e));
     inst->prepareToPlay (sr, block);
     {
         // VST3 parameter changes reach the processor with the next process call:

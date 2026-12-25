@@ -390,6 +390,18 @@ void OnsetBand::process (double m, double s, double& mid, double& side) noexcept
 }
 
 //==============================================================================
+Engine::Engine() noexcept
+{
+    // (a std::atomic without a value holds whatever was in the memory before: the display would read that)
+    for (auto& channel : scope)
+        for (auto& v : channel)
+            v.store (0.0f, std::memory_order_relaxed);
+    for (auto& q : power)
+        for (auto& half : q)
+            for (auto& v : half)
+                v.store (0.0f, std::memory_order_relaxed);
+}
+
 void Engine::prepare (double hostRate, int maxBlock, bool stereo, int oversampling, int driveDelaySamples, int driveTopUpSamples)
 {
     fs = hostRate;

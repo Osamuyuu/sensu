@@ -275,6 +275,7 @@ private:
 class Engine
 {
 public:
+    Engine() noexcept;
     /** oversampling: the factor the caller applies around processDrive (1, 2, 4 or 8); driveDelay: how many samples of the
         host's rate the audio takes through it and back, driveTopUp: samples at the internal rate that processDrive adds to
         make that a whole number. */

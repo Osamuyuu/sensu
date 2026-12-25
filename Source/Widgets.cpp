@@ -577,6 +577,11 @@ void ScopeReading::read (const Engine& e, bool bypassed)
         if (i < kPoints)
             points.push_back ({ (float) (0.5 * (r - l)), (float) (0.5 * (l + r)) });
     }
+    if (! std::isfinite (left + right))               // (no display may hang on to a value that is no number)
+    {
+        points.clear();
+        cross = left = right = 0.0;
+    }
     const auto hops = e.hopsWritten.load();
     for (juce::uint32 i = 1; i <= (juce::uint32) kWidthHops && i <= hops; ++i)
         for (int k = 0; k < 2; ++k)

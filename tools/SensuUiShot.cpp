@@ -8,13 +8,28 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iostream>
+#include <new>
 #include <string>
 #include <vector>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+
+// Every new object starts from bytes that make a NaN of a float and nonsense of a number: a member that nobody has set shows
+// up here on every machine, not only on the one whose memory happened not to be empty.
+void* operator new (std::size_t size)
+{
+    auto* p = std::malloc (size > 0 ? size : 1);
+    if (p == nullptr)
+        throw std::bad_alloc();
+    return std::memset (p, 0xff, size);
+}
+void operator delete (void* p) noexcept { std::free (p); }
+void operator delete (void* p, std::size_t) noexcept { std::free (p); }
 
 using namespace juce;
 using namespace sensu;

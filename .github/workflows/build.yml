@@ -74,11 +74,11 @@ jobs:
 
       - name: The window
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: $SHOT ui_mac | grep -vE "^ *PASS"
+        run: $SHOT ui_mac > ui_mac.txt || { grep -v "^ *PASS" ui_mac.txt; exit 1; }; tail -1 ui_mac.txt
 
       - name: The window again with a 5 ms settle (nothing may depend on timers having fired), the Intel half
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: arch -x86_64 $SHOT ui_mac_intel 5 | grep -vE "^ *PASS"
+        run: arch -x86_64 $SHOT ui_mac_intel 5 > ui_mac_intel.txt || { grep -v "^ *PASS" ui_mac_intel.txt; exit 1; }; tail -1 ui_mac_intel.txt
 
       - name: Package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
