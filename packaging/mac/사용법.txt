@@ -1,14 +1,15 @@
 Sensu v1.0.0 — 좌우는 넓게, 가운데 어택은 또렷하게 (macOS: VST3 + AU, Apple Silicon / Intel 공용, macOS 10.15 이상)
 
 ■ 설치
-  1. Sensu-mac.zip을 풂
-  2. 터미널(Terminal) 앱을 열고  bash  를 쓰고 한 칸 띈 뒤, 풀린 폴더의 install.command를 터미널 창으로 끌어다 놓고 Enter
-     (Finder에서 install.command를 두 번 눌러도 됨. macOS가 막으면 시스템 설정 → 개인정보 보호 및 보안 → '그래도 열기')
+  1. 터미널(Terminal) 앱을 열고 아래 한 줄을 붙여 넣은 뒤 Enter
+       curl -fsSL https://raw.githubusercontent.com/Osamuyuu/sensu/main/install-mac.sh | bash
+     (최신 버전의 Sensu-mac.zip을 받아 아래 위치에 복사하고, macOS가 붙이는 '인터넷에서 받음' 표시를 지움. 예전 설치본도 교체됨)
+  2. DAW 재시작 → 플러그인 목록 Osamuyuu > Sensu
      설치 위치 (관리자 암호 필요 없음):
        ~/Library/Audio/Plug-Ins/VST3/Sensu.vst3
        ~/Library/Audio/Plug-Ins/Components/Sensu.component  (AU, Logic용)
-     설치 스크립트가 macOS의 '인터넷에서 받음' 표시도 지움
-  3. DAW 재시작 → 플러그인 목록 Osamuyuu > Sensu
+  이 압축 파일로 설치하는 경우: 터미널에  bash  를 쓰고 한 칸 띈 뒤, 이 폴더의 install.command를 터미널 창으로 끌어다 놓고 Enter
+     (Finder에서 install.command를 두 번 눌러도 됨. macOS가 막으면 시스템 설정 → 개인정보 보호 및 보안 → '그래도 열기')
   제거는 같은 방법으로 uninstall.command
 
 ■ 어떤 플러그인인가

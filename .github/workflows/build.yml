@@ -197,3 +197,8 @@ jobs:
           files: |
             dist/Sensu-mac.zip
             dist/Sensu-windows.zip
+
+  # The documented one-line macOS install, run on a clean Mac against the release that was just published.
+  verify-mac-install:
+    needs: release
+    uses: ./.github/workflows/verify-mac-install.yml

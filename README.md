@@ -9,7 +9,7 @@ half; in the centre only the moments when something hits are raised, what goes o
 The fan in the window opens as far as the sound that leaves the plug-in is wide.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
-- Built with [JUCE](https://juce.com) 9 · mono and stereo · 32- and 64-bit processing · latency about 12 ms
+- Built with [JUCE](https://juce.com) 9 · mono and stereo · 32- and 64-bit processing · latency about 13 ms
   (609 samples at 48 kHz, host-compensated)
 
 ## 설치 / Installation
@@ -18,9 +18,15 @@ The fan in the window opens as far as the sound that leaves the plug-in is wide.
 (`C:\Program Files\Common Files\VST3`). 제거는 `제거.bat`. Close the DAW first: a plug-in file that is in use cannot
 be replaced, and the installer says so.
 
-**macOS** — `Sensu-mac.zip` 압축 해제 → 터미널에서 `bash install.command` (관리자 암호 필요 없음) → DAW 재시작. It copies
-both plug-ins into `~/Library/Audio/Plug-Ins` and removes macOS's quarantine flag from them (the build is not
-notarized). `uninstall.command` removes them.
+**macOS** — 터미널에 아래 한 줄을 붙여 넣고 Enter (관리자 암호 필요 없음) → DAW 재시작:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Osamuyuu/sensu/main/install-mac.sh | bash
+```
+
+It downloads `Sensu-mac.zip` from the latest release, copies both plug-ins into `~/Library/Audio/Plug-Ins` (replacing an
+earlier copy) and removes macOS's quarantine flag from them (the build is not notarized). `bash install.command` in the
+unpacked zip does the same; `uninstall.command` removes them.
 
 ## 기능 / Features
 
