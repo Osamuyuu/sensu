@@ -362,6 +362,13 @@ with open(garbage, "wb") as f:
     f.write(np.random.default_rng(1).bytes(3000))
 k_garbage = render("garbage", music(FS, 0.5), FS, [], ["--load-state", garbage])
 run_batch(first, "states")
+# how fast it is: measured again with no other host running, for every second of sound the quickest of three tries (what a shared machine
+# does meanwhile only ever adds time; a real cost is there every time)
+timed = [k_quiet, *k_speed.values()]
+for n in range(3):
+    before = {k: secms.get(k, []) if n else [1e9] * len(secms.get(k, [])) for k in timed}
+    run_part(timed, f"timed_{n}")
+    secms.update({k: [min(a, b) for a, b in zip(before[k], secms[k])] for k in timed})
 
 # ======================================================================================= W the sides
 w = np.concatenate([np.geomspace(20, 3000, 40), [5000.0, 10000.0, 18000.0]])

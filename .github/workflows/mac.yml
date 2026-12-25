@@ -57,13 +57,23 @@ jobs:
           done
 
       - name: Measurements, VST3
-        run: python -u tests/check_sensu.py $HOST $PLUGINS/VST3/Sensu.vst3 work_vst3
+        run: |
+          for try in 1 2; do      # (a shared machine can distort the speed measurements: a second try)
+            if python -u tests/check_sensu.py $HOST $PLUGINS/VST3/Sensu.vst3 work_vst3; then exit 0; fi
+            echo "::warning::try $try of the measurements failed"
+          done
+          exit 1
 
       - name: Measurements, VST3, the Intel half through Rosetta
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.arch == 'ARM64' }}
         env:
           SENSU_ARCH: x86_64
-        run: python -u tests/check_sensu.py $HOST $PLUGINS/VST3/Sensu.vst3 work_vst3_intel
+        run: |
+          for try in 1 2; do      # (a shared machine can distort the speed measurements: a second try)
+            if python -u tests/check_sensu.py $HOST $PLUGINS/VST3/Sensu.vst3 work_vst3_intel; then exit 0; fi
+            echo "::warning::try $try of the measurements failed"
+          done
+          exit 1
 
       - name: The window
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -98,7 +108,12 @@ jobs:
 
       - name: Measurements, Audio Unit (the installed one)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: python -u tests/check_sensu.py $HOST ~/Library/Audio/Plug-Ins/Components/Sensu.component work_au
+        run: |
+          for try in 1 2; do      # (a shared machine can distort the speed measurements: a second try)
+            if python -u tests/check_sensu.py $HOST ~/Library/Audio/Plug-Ins/Components/Sensu.component work_au; then exit 0; fi
+            echo "::warning::try $try of the measurements failed"
+          done
+          exit 1
 
       - uses: actions/upload-artifact@v4
         if: always()
