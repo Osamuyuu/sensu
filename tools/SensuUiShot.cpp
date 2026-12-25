@@ -1,0 +1,1895 @@
+// Renders the real Sensu editor (the same sources as the plug-in) to PNG while feeding audio, and runs interaction
+// and geometry tests on it, so the GUI can be checked without a DAW or a window.
+// The displays are driven with a simulated clock (MainView::tick), not the 60 Hz timer, and the processors' own
+// millisecond clock (Undo steps, a reset() during the fade to Bypass) is replaced by fakeMs below: no check depends
+// on the wall clock or on how fast the machine is. settle() is the one real wait (a dismissed window closing).
+// usage: SensuUiShot out_prefix [settle ms]
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "../Source/PluginEditor.h"
+#include "../Source/PluginProcessor.h"
+
+using namespace juce;
+using namespace sensu;
+
+static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+#if JUCE_WINDOWS
+std::vector<std::string> sensuHostArguments();   // tools/SensuHostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
+// the processors' clock in these tests: it moves only when a test moves it
+static uint32 fakeMs = 5000000;
+static uint32 fakeClock() { return fakeMs; }
+
+static Image snapshot (Component& c) { return c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f); }
+
+static bool savePng (const Image& img, const File& f)
+{
+    FileOutputStream os (f);
+    if (! os.openedOk())
+        return false;
+    os.setPosition (0);
+    os.truncate();
+    PNGImageFormat png;
+    if (! png.writeImageToStream (img, os))
+        return false;
+    os.flush();
+    if (os.getStatus().failed())
+        return false;
+    say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
+    return true;
+}
+
+// Music-like test signal: hits in the centre, a voice-like tone, and on the sides two pads that have little in common.
+static AudioBuffer<float> makeSignal (double sr, double seconds)
+{
+    const int n = (int) (sr * seconds);
+    AudioBuffer<float> b (2, n);
+    const double tau = MathConstants<double>::twoPi;
+    Random rng (7);
+    double ph = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr, k = std::fmod (t, 0.5), s = std::fmod (t + 0.25, 0.5);
+        const double kick = 0.55 * std::sin (tau * (50.0 * k + 2.7 * (1.0 - std::exp (-k / 0.03)))) * std::exp (-k / 0.08);
+        const double snare = (0.2 * std::sin (tau * 190.0 * s) + 0.16 * (2.0 * rng.nextDouble() - 1.0)) * std::exp (-s / 0.05);
+        ph += tau * (196.0 + 4.0 * std::sin (tau * 5.0 * t)) / sr;
+        double voice = 0.0, padL = 0.0, padR = 0.0;
+        for (int h = 1; h <= 10; ++h)
+            voice += std::sin (h * ph) / h;
+        for (double f : { 261.6, 329.6, 392.0, 523.3 })
+        {
+            padL += std::sin (tau * f * 1.002 * t + f);
+            padR += std::sin (tau * f * 0.998 * t + 2.0 * f);
+        }
+        const double c = kick + snare + 0.09 * voice;
+        b.setSample (0, i, (float) (c + 0.03 * padL));
+        b.setSample (1, i, (float) (c + 0.03 * padR));
+    }
+    return b;
+}
+
+struct GestureCounter : AudioProcessorParameter::Listener
+{
+    int begun = 0, ended = 0;
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int, bool starting) override { (starting ? begun : ended)++; }
+};
+
+/** Counts how often the host is told that the saved state has changed (what is saved but is no parameter). */
+struct HostListener : AudioProcessorListener
+{
+    int stateChanges = 0;
+    void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { if (d.nonParameterStateChanged) ++stateChanges; }
+};
+
+/** Runs something whenever one parameter changes, from inside the change. */
+struct OnChange : AudioProcessorParameter::Listener
+{
+    std::function<void()> run;
+    void parameterValueChanged (int, float) override { if (run) run(); }
+    void parameterGestureChanged (int, bool) override {}
+};
+
+static void collectLabels (Component& c, Array<Label*>& out)
+{
+    for (auto* ch : c.getChildren())
+    {
+        if (auto* l = dynamic_cast<Label*> (ch))
+            out.add (l);
+        collectLabels (*ch, out);
+    }
+}
+
+// names of products and companies that must not appear, put together here from pieces so that this file does not contain them
+static StringArray brandPieces()
+{
+    StringArray s;
+    s.add (String ("S") + "SL");
+    s.add (String ("Solid") + " State");
+    s.add (String ("Fus") + "ion");
+    s.add (String ("Ne") + "ve");
+    s.add (String ("Wav") + "es");
+    s.add (String ("Izo") + "tope");
+    s.add (String ("Oz") + "one");
+    return s;
+}
+
+static int brandHits (const String& text)
+{
+    int n = 0;
+    for (const auto& b : brandPieces())
+        if (text.containsIgnoreCase (b))
+            ++n;
+    return n;
+}
+
+int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
+{
+    ScopedJuceInitialiser_GUI init;
+    StringArray args;
+   #if JUCE_WINDOWS
+    for (const auto& s : sensuHostArguments())
+        args.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        args.add (String::fromUTF8 (argv[i]));
+   #endif
+    if (args.size() < 2) { say ("usage: SensuUiShot out_prefix [settle ms]"); return 1; }
+    const String prefix (args[1]);
+    const int settleMs = args.size() > 2 ? jmax (1, args[2].getIntValue()) : 60;
+
+    // the settings the test saves go to a temp file, not to the user's real settings
+    const File realSettings = ThemeManager::getSettingsFile();
+    const bool realExisted = realSettings.existsAsFile();
+    const Time realTime = realSettings.getLastModificationTime();
+    say ("real settings file (not touched): " + realSettings.getFullPathName() + (realExisted ? " (exists)" : " (none)"));
+    const File testRoot = File::getSpecialLocation (File::tempDirectory)
+                              .getChildFile ("SensuUiShot_" + String::toHexString (Random::getSystemRandom().nextInt64()));
+    testRoot.createDirectory();
+    const File testSettings = testRoot.getChildFile ("Sensu.settings");
+    ThemeManager::setSettingsFileForTesting (testSettings);
+
+    const double sr = 48000.0;
+    const int block = 512;
+    auto signal = makeSignal (sr, 8.0);
+    const int len = signal.getNumSamples();
+
+    int fails = 0;
+    auto num = [] (float v) { return v != 0.0f && std::abs (v) < 5.0e-4f ? String (v, 2, true) : String (v, 3); };
+    auto check = [&] (const String& what, float got, float want, float tol)
+    {
+        const bool ok = std::abs (got - want) <= tol;
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": got " + num (got) + ", want " + num (want));
+    };
+    auto check1 = [&] (const String& what, bool ok)
+    {
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what);
+    };
+    auto checkText = [&] (const String& what, const String& got, const String& want)
+    {
+        const bool ok = got == want;
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": '" + got + "'" + (ok ? String() : ", want '" + want + "'"));
+    };
+
+    //==========================================================================================================
+    say ("processor tests:");
+    {
+        SensuAudioProcessor raw;
+        AudioBuffer<float> buf (2, 300);
+        for (int i = 0; i < 300; ++i)
+            for (int c = 0; c < 2; ++c)
+                buf.setSample (c, i, 0.25f);
+        MidiBuffer m;
+        raw.processBlock (buf, m);
+        check ("processBlock before prepareToPlay returns, audio untouched", buf.getMagnitude (0, 300), 0.25f, 0.0f);
+        check ("no presets: one entry", (float) raw.getNumPrograms(), 1.0f, 0.0f);
+        checkText ("... named", raw.getProgramName (0), "None");
+        checkText ("tail length", String (raw.getTailLengthSeconds(), 2), "0.50");
+    }
+
+    auto makeProc = [&] (int blk, std::function<void (SensuAudioProcessor&)> setup)
+    {
+        auto p = std::make_unique<SensuAudioProcessor>();
+        p->setPlayConfigDetails (2, 2, sr, blk);
+        p->setClockForTesting (fakeClock);
+        if (setup) setup (*p);
+        p->prepareToPlay (sr, blk);
+        return p;
+    };
+    auto setRaw = [] (SensuAudioProcessor& p, const String& id, float plain)
+    {
+        auto* prm = p.apvts.getParameter (id);
+        prm->setValueNotifyingHost (prm->convertTo0to1 (plain));
+    };
+
+    // U17 reset(): what a host calls between two renders without prepareToPlay(). Nothing of the earlier audio is left.
+    {
+        struct Setting { const char* name; std::function<void (SensuAudioProcessor&)> fn; };
+        const Setting settings[] = {
+            { "WIDTH +9, SPACE +9, LOW MONO", [&] (SensuAudioProcessor& p) { setRaw (p, pid::width, 9.0f); setRaw (p, pid::space, 9.0f); setRaw (p, pid::lowMono, 1.0f); } },
+            { "Bypass", [&] (SensuAudioProcessor& p) { setRaw (p, pid::bypass, 1.0f); setRaw (p, pid::width, 9.0f); } },
+            { "ATTACK +12, LENGTH 100", [&] (SensuAudioProcessor& p) { setRaw (p, pid::attack, 12.0f); setRaw (p, pid::length, 100.0f); } },
+            { "DRIVE 100", [&] (SensuAudioProcessor& p) { setRaw (p, pid::drive, 100.0f); } },
+            { "everything, OUTPUT +6, Bypass", [&] (SensuAudioProcessor& p) { for (auto* id : { &pid::width, &pid::attack, &pid::output }) setRaw (p, *id, 6.0f);
+                                                                             setRaw (p, pid::drive, 50.0f); setRaw (p, pid::bypass, 1.0f); } } };
+        for (const auto& st : settings)
+        {
+            auto used = makeProc (block, st.fn), fresh = makeProc (block, st.fn);
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            for (int k = 0; k < 200; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        buf.setSample (c, i, (c == 0 ? 0.8f : 0.3f) * (float) std::sin (0.03 * (k * block + i)));
+                fakeMs += 11;
+                used->processBlock (buf, m);
+            }
+            check1 (String ("U17 ") + st.name + ": the earlier audio came out (the test has something to forget)", buf.getMagnitude (0, block) > 1.0e-4f);
+            used->reset();
+            AudioBuffer<float> a (2, block), b (2, block);
+            a.clear();
+            b.clear();
+            used->processBlock (a, m);
+            fresh->processBlock (b, m);
+            check (String ("U17 ") + st.name + ": silence after reset(): nothing of the earlier audio (peak)", a.getMagnitude (0, block), 0.0f, 0.0f);
+            float diff = 0.0f;
+            for (int k = 0; k < 60; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const float v = 0.5f * (float) std::sin (0.07 * (k * block + i)) * (c == 0 ? 1.0f : 0.6f);
+                        a.setSample (c, i, v);
+                        b.setSample (c, i, v);
+                    }
+                used->processBlock (a, m);
+                fresh->processBlock (b, m);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        diff = jmax (diff, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+            }
+            check (String ("U17 ") + st.name + ": after reset() the output of a new instance (max difference)", diff, 0.0f, 0.0f);
+        }
+    }
+    // reset() while the audio runs, right after Bypass was switched on (JUCE's Audio Unit wrapper does this when the
+    // host bypasses through the Audio Unit's bypass property): the 20 ms cross-fade stays as it is, no gap, no jump
+    {
+        auto setup = [&] (SensuAudioProcessor& p) { setRaw (p, pid::width, 9.0f); setRaw (p, pid::drive, 40.0f); };
+        auto withReset = makeProc (block, setup), without = makeProc (block, setup);
+        const int lat = withReset->getLatencySamples();
+        AudioBuffer<float> a (2, block), b (2, block);
+        MidiBuffer m;
+        auto feed = [&] (int k)
+        {
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < block; ++i)
+                {
+                    const float v = 0.8f * (float) std::sin (0.1 * (k * block + i));
+                    a.setSample (c, i, c == 0 ? v : -0.4f * v);
+                    b.setSample (c, i, c == 0 ? v : -0.4f * v);
+                }
+            fakeMs += 12;   // the blocks come in real time (512 samples = 10.7 ms)
+            withReset->processBlock (a, m);
+            without->processBlock (b, m);
+        };
+        float steadyJump = 0.0f, last = 0.0f;
+        for (int k = 0; k < 400; ++k)
+        {
+            feed (k);
+            if (k >= 300)
+                for (int i = 0; i < block; ++i)
+                {
+                    if (k > 300 || i > 0)
+                        steadyJump = jmax (steadyJump, std::abs (a.getSample (0, i) - last));
+                    last = a.getSample (0, i);
+                }
+        }
+        withReset->apvts.getParameter (pid::bypass)->setValueNotifyingHost (1.0f);
+        without->apvts.getParameter (pid::bypass)->setValueNotifyingHost (1.0f);
+        withReset->reset();
+        float diff = 0.0f, jump = 0.0f, headPeak = 0.0f, dryErr = 0.0f;
+        for (int k = 400; k < 406; ++k)
+        {
+            feed (k);
+            for (int i = 0; i < block; ++i)
+            {
+                const int pos = (k - 400) * block + i;
+                diff = jmax (diff, std::abs (a.getSample (0, i) - b.getSample (0, i)), std::abs (a.getSample (1, i) - b.getSample (1, i)));
+                jump = jmax (jump, std::abs (a.getSample (0, i) - last));
+                last = a.getSample (0, i);
+                if (pos < lat)
+                    headPeak = jmax (headPeak, std::abs (a.getSample (0, i)));
+                if (k == 405)
+                    dryErr = jmax (dryErr, std::abs (a.getSample (0, i) - 0.8f * (float) std::sin (0.1 * (k * block + i - lat))));
+            }
+        }
+        check1 ("U17 Bypass on + reset() while playing: no gap in the first " + String (lat) + " samples (peak " + String (headPeak, 3) + ")", headPeak > 0.05f);
+        check1 ("U17 ... no jump: largest step " + String (jump, 4) + " against " + String (steadyJump, 4) + " before",
+                jump <= jmax (steadyJump, 0.8f * 0.1f) * 1.05f);
+        check ("U17 ... the same output as the switch without reset() (max difference)", diff, 0.0f, 0.0f);
+        check ("U17 ... 60 ms later the output is the input, delayed by the latency (max error)", dryErr, 0.0f, 1.0e-6f);
+    }
+    // The same reset() (Bypass on, its fade not finished) also comes while the audio is stopped. The next block tells
+    // the two apart: less than half a second more than one block after the last one, the audio has carried on and
+    // nothing is cleared; later, the audio had stopped and everything is cleared before that block. If nothing has
+    // been processed since an earlier reset(), it is carried out at once.
+    {
+        struct Case { const char* name; int blk; uint32 resetAfterMs, nextBlockAfterMs; bool cleared; bool hostResetFirst = false; };
+        const Case cases[] = {
+            { "audio stopped, Bypass on + reset() at once, next render 2 s later", 512, 0, 2000, true },
+            { "audio stopped for 60 s, Bypass on + reset() just before the next render", 512, 60000, 60000, true },
+            { "Bypass on + reset(), next block 0.6 s after the last (blocks of 512)", 512, 0, 600, true },
+            { "Bypass on + reset(), next block 0.4 s after the last (blocks of 512): a late block", 512, 0, 400, false },
+            { "Bypass on + reset(), blocks of 32768 (0.68 s), next block 1.0 s after the last", 32768, 0, 1000, false },
+            { "Bypass on + reset(), blocks of 32768 (0.68 s), next block 1.3 s after the last", 32768, 0, 1300, true },
+            { "host reset() with Bypass off, then Bypass on + reset(), next block 0.1 s after the last", 512, 0, 100, true, true } };
+        for (const auto& cs : cases)
+        {
+            const int blk = cs.blk;
+            const uint32 blkMs = (uint32) std::ceil (1000.0 * blk / sr);
+            auto make = [&] (bool bypassOn)
+            {
+                return makeProc (blk, [&] (SensuAudioProcessor& p)
+                {
+                    setRaw (p, pid::width, 9.0f);
+                    setRaw (p, pid::attack, 12.0f);
+                    setRaw (p, pid::drive, 60.0f);
+                    setRaw (p, pid::bypass, bypassOn ? 1.0f : 0.0f);
+                });
+            };
+            auto used = make (false), ref = make (cs.cleared);
+            const String name (cs.name);
+            const int lat = used->getLatencySamples();
+            AudioBuffer<float> a (2, blk), b (2, blk);
+            MidiBuffer m;
+            auto sine = [&] (AudioBuffer<float>& buf, int k, float amp, double w)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < blk; ++i)
+                        buf.setSample (c, i, (c == 0 ? amp : -0.4f * amp) * (float) std::sin (w * ((double) k * blk + i)));
+            };
+            float diff = 0.0f;
+            auto compare = [&]
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < blk; ++i)
+                        diff = jmax (diff, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+            };
+            const int nIn = (int) std::ceil (2.3 * sr / blk);
+            for (int k = 0; k < nIn; ++k)
+            {
+                fakeMs += blkMs;
+                sine (a, k, 0.8f, 0.1);
+                used->processBlock (a, m);
+                if (! cs.cleared)
+                {
+                    sine (b, k, 0.8f, 0.1);
+                    ref->processBlock (b, m);
+                }
+            }
+            check1 ("U17 " + name + ": the earlier audio came out (the test has something to forget)", a.getMagnitude (0, blk) > 1.0e-4f);
+            fakeMs += cs.resetAfterMs;
+            if (cs.hostResetFirst)
+                used->reset();
+            used->apvts.getParameter (pid::bypass)->setValueNotifyingHost (1.0f);
+            used->reset();
+            if (! cs.cleared)
+                ref->apvts.getParameter (pid::bypass)->setValueNotifyingHost (1.0f);
+            fakeMs += cs.nextBlockAfterMs - cs.resetAfterMs;
+            if (cs.cleared)
+            {
+                if (! cs.hostResetFirst)
+                {
+                    const int nSilent = (lat + (int) std::ceil (0.02 * sr)) / blk + 1;
+                    float peak = 0.0f;
+                    for (int k = 0; k < nSilent; ++k)
+                    {
+                        a.clear();
+                        b.clear();
+                        used->processBlock (a, m);
+                        ref->processBlock (b, m);
+                        peak = jmax (peak, a.getMagnitude (0, blk));
+                        fakeMs += blkMs;
+                    }
+                    check ("U17 " + name + ": silence in gives silence out (peak)", peak, 0.0f, 0.0f);
+                }
+                for (int k = 0; k < (int) std::ceil (0.5 * sr / blk); ++k)
+                {
+                    sine (a, k, 0.5f, 0.07);
+                    sine (b, k, 0.5f, 0.07);
+                    used->processBlock (a, m);
+                    ref->processBlock (b, m);
+                    compare();
+                    fakeMs += blkMs;
+                }
+                check ("U17 " + name + ": then the output of a new instance with Bypass on (max difference)", diff, 0.0f, 0.0f);
+            }
+            else
+            {
+                for (int k = nIn; k < nIn + (int) std::ceil (0.1 * sr / blk) + 1; ++k)
+                {
+                    sine (a, k, 0.8f, 0.1);
+                    sine (b, k, 0.8f, 0.1);
+                    used->processBlock (a, m);
+                    ref->processBlock (b, m);
+                    compare();
+                    fakeMs += blkMs;
+                }
+                check ("U17 " + name + ": nothing cleared, the output of the switch without reset() (max difference)", diff, 0.0f, 0.0f);
+            }
+        }
+    }
+
+    // K4 state: a parameter missing from a saved state goes to its default; both A / B slots are saved and restored;
+    // data that is not a Sensu state changes nothing
+    {
+        auto p = makeProc (block, nullptr);
+        setRaw (*p, pid::lowMono, 3.0f);
+        setRaw (*p, pid::listen, 2.0f);
+        setRaw (*p, pid::drive, 60.0f);
+        MemoryBlock mb;
+        p->getStateInformation (mb);
+        auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        check1 ("K4 the state is a SensuState (version 1)", xml != nullptr && xml->hasTagName ("SensuState") && xml->getIntAttribute ("version") == 1);
+        if (xml != nullptr)
+            if (auto* st = xml->getChildByName ("SENSU"))
+                for (auto* e : st->getChildIterator())
+                    if (e->getStringAttribute ("id") == pid::drive)
+                    {
+                        st->removeChildElement (e, true);
+                        break;
+                    }
+        MemoryBlock edited;
+        AudioProcessor::copyXmlToBinary (*xml, edited);
+        auto q = makeProc (block, nullptr);
+        setRaw (*q, pid::drive, 90.0f);
+        setRaw (*q, pid::listen, 1.0f);
+        q->setStateInformation (edited.getData(), (int) edited.getSize());
+        auto getQ = [&] (const String& id) { auto* prm = q->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
+        check ("K4 a state without Drive: Drive to its default (%)", getQ (pid::drive), 0.0f, 1.0e-4f);
+        check ("K4 ... the rest as saved (Low Mono position)", getQ (pid::lowMono), 3.0f, 0.0f);
+        check ("K4 ... LISTEN was on SIDE when it was saved, and on MONO here: a project opens in stereo", getQ (pid::listen), 0.0f, 0.0f);
+        check ("K4 ... saving it did not switch the listening off", p->apvts.getRawParameterValue (pid::listen)->load(), 2.0f, 0.0f);
+
+        // A / B: two slots in the state
+        auto r = makeProc (block, nullptr);
+        r->setActiveSlot (1);
+        setRaw (*r, pid::lowMono, 4.0f);
+        setRaw (*r, pid::shuffle, 400.0f);
+        r->setActiveSlot (0);
+        setRaw (*r, pid::lowMono, 0.0f);
+        MemoryBlock ab;
+        r->getStateInformation (ab);
+        auto s2 = makeProc (block, nullptr);
+        s2->setStateInformation (ab.getData(), (int) ab.getSize());
+        auto getS = [&] (const String& id) { auto* prm = s2->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
+        check1 ("K4 a loaded state has no undo history", ! s2->canUndo() && ! s2->canRedo() && s2->getHistorySizeForTesting() == 0);
+        check ("K4 A / B: slot A loaded (Low Mono position)", getS (pid::lowMono), 0.0f, 0.0f);
+        check ("K4 ... active slot A", (float) s2->getActiveSlot(), 0.0f, 0.0f);
+        s2->setActiveSlot (1);
+        check ("K4 ... switching to B gives B's position", getS (pid::lowMono), 4.0f, 0.0f);
+        check ("K4 ... and B's Shuffle (Hz)", getS (pid::shuffle), 400.0f, 1.0f);
+
+        MemoryBlock before;
+        s2->getStateInformation (before);
+        Random rng (99);
+        for (int k = 0; k < 20; ++k)
+        {
+            MemoryBlock junk ((size_t) (1 + rng.nextInt (400)));
+            for (size_t i = 0; i < junk.getSize(); ++i)
+                junk[i] = (char) rng.nextInt (256);
+            s2->setStateInformation (junk.getData(), (int) junk.getSize());
+        }
+        juce::XmlElement other ("OtherState");
+        other.setAttribute ("version", 1);
+        MemoryBlock otherData;
+        AudioProcessor::copyXmlToBinary (other, otherData);
+        s2->setStateInformation (otherData.getData(), (int) otherData.getSize());
+        MemoryBlock after;
+        s2->getStateInformation (after);
+        check1 ("K4 20 blocks of random bytes and a state of another kind change nothing", before == after);
+    }
+    // K4 a state (or a host) with NaN for a value: the default is taken, there is sound, and nothing passes the NaN on
+    {
+        auto p = makeProc (block, nullptr);
+        MemoryBlock mb;
+        p->getStateInformation (mb);
+        auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        int planted = 0;
+        for (auto* e : xml->getChildByName ("SENSU")->getChildWithTagNameIterator ("PARAM"))
+            if (StringArray { pid::drive, pid::width, pid::output, pid::shuffle }.contains (e->getStringAttribute ("id")))
+            {
+                e->setAttribute ("value", "nan");
+                ++planted;
+            }
+        auto* compare = xml->getChildByName ("Compare");
+        auto* slotB = compare->createNewChildElement ("Slot");
+        slotB->setAttribute ("index", 1);
+        slotB->setAttribute (pid::width, "nan");
+        slotB->setAttribute (pid::drive, "nan");
+        slotB->setAttribute (pid::shuffle, 300.0);
+        AudioProcessor::copyXmlToBinary (*xml, mb);
+        check ("K4 a state with NaN for four parameters and in slot B (values planted)", (float) planted, 4.0f, 0.0f);
+        auto peakAfter = [&] (SensuAudioProcessor& q)
+        {
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            for (int k = 0; k < 20; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        buf.setSample (c, i, 0.25f * (float) std::sin (0.05 * (k * block + i)));
+                fakeMs += 11;
+                q.processBlock (buf, m);
+            }
+            return buf.getMagnitude (0, block);
+        };
+        p->setStateInformation (mb.getData(), (int) mb.getSize());
+        auto text = [&] (const String& id) { return p->apvts.getParameter (id)->getCurrentValueAsText(); };
+        checkText ("K4 ... the four parameters are at their defaults", text (pid::drive) + ", " + text (pid::width) + ", " + text (pid::output) + ", " + text (pid::shuffle),
+                   "0 %, 0.0 dB, 0.0 dB, 600 Hz");
+        check1 ("K4 ... there is sound", peakAfter (*p) > 0.1f);
+        p->setActiveSlot (1);
+        checkText ("K4 ... slot B: defaults for the NaNs, its own Shuffle", text (pid::drive) + ", " + text (pid::width) + ", " + text (pid::shuffle), "0 %, 0.0 dB, 300 Hz");
+        check1 ("K4 ... and sound", peakAfter (*p) > 0.05f);
+        MemoryBlock again;
+        p->getStateInformation (again);
+        check1 ("K4 ... the state saved again holds no NaN",
+                ! AudioProcessor::getXmlFromBinary (again.getData(), (int) again.getSize())->toString().containsIgnoreCase ("nan"));
+        for (const auto& id : { pid::drive, pid::width, pid::output, pid::attack, pid::length, pid::shuffle, pid::lowMono, pid::focus })
+            p->apvts.getParameter (id)->setValue (std::numeric_limits<float>::quiet_NaN()),
+            p->apvts.getRawParameterValue (id)->store (std::numeric_limits<float>::quiet_NaN());
+        check1 ("K4 a host setting NaN itself: still sound", peakAfter (*p) > 0.05f);
+    }
+    // K15 an A / B switch writes its parameters one after the other. A block that is processed in the middle of it (by
+    // the audio thread; here, to the same effect every time, from inside the first change) still has the old settings
+    // whole: the output is that of the same block processed just before the switch.
+    {
+        std::vector<float> outputs[2];
+        for (int way = 0; way < 2; ++way)
+        {
+            auto p = makeProc (block, nullptr);
+            for (const auto& [id, v] : std::initializer_list<std::pair<String, float>> { { pid::width, 9.0f }, { pid::lowMono, 2.0f }, { pid::drive, 80.0f }, { pid::output, 3.0f } })
+                setRaw (*p, id, v);
+            p->setActiveSlot (1);
+            for (const auto& [id, v] : std::initializer_list<std::pair<String, float>> { { pid::width, -9.0f }, { pid::lowMono, 0.0f }, { pid::drive, 0.0f }, { pid::output, -3.0f } })
+                setRaw (*p, id, v);
+            p->setActiveSlot (0);
+            int pos = 0;
+            auto feed = [&] (int blocks)
+            {
+                AudioBuffer<float> buf (2, block);
+                MidiBuffer m;
+                for (int k = 0; k < blocks; ++k)
+                {
+                    for (int i = 0; i < block; ++i, ++pos)
+                        for (int c = 0; c < 2; ++c)
+                            buf.setSample (c, i, 0.4f * (float) std::sin ((c == 0 ? 0.13 : 0.09) * pos));
+                    fakeMs += 11;
+                    p->processBlock (buf, m);
+                    for (int i = 0; i < block; ++i)
+                        outputs[way].push_back (buf.getSample (0, i));
+                }
+            };
+            feed (60);
+            OnChange onChange;
+            int inside = 0;
+            if (way == 0)
+                onChange.run = [&] { if (inside++ == 0) feed (1); };
+            else
+                feed (1);
+            p->apvts.getParameter (pid::width)->addListener (&onChange);
+            p->setActiveSlot (1);
+            p->apvts.getParameter (pid::width)->removeListener (&onChange);
+            if (way == 0)
+                check ("K15 A / B switch: one block processed between two of its parameter changes", (float) jmin (inside, 1), 1.0f, 0.0f);
+            feed (20);
+        }
+        float diff = 0.0f;
+        for (size_t i = 0; i < outputs[0].size(); ++i)
+            diff = jmax (diff, std::abs (outputs[0][i] - outputs[1][i]));
+        check1 ("K15 ... equally long outputs", outputs[0].size() == outputs[1].size());
+        check ("K15 ... that block has the settings from before the switch, whole (max difference)", diff, 0.0f, 0.0f);
+    }
+    // K16 the sound after an A / B switch, an Undo and a loaded state is, a moment later, the one the plug-in would make had it had
+    // these settings all along; on the way there it goes from the one to the other without anything louder than both.
+    {
+        using Values = std::vector<std::pair<String, float>>;
+        struct Case { const char* name; int how; Values a, b; };      // how: 0 A / B, 1 Undo, 2 a state loaded
+        const Case cases[] {
+            { "A / B: narrow with DRIVE to wide with LOW MONO", 0, { { pid::width, -6.0f }, { pid::drive, 60.0f } }, { { pid::width, 6.0f }, { pid::lowMono, 4.0f }, { pid::space, 6.0f } } },
+            { "A / B: ATTACK -12 to +12, OUTPUT -3", 0, { { pid::attack, -12.0f } }, { { pid::attack, 12.0f }, { pid::output, -3.0f } } },
+            { "Undo of SPACE 0 to +9", 1, { { pid::space, 9.0f }, { pid::shuffle, 1200.0f } }, { { pid::space, 0.0f }, { pid::shuffle, 1200.0f } } },
+            { "state loaded: SHUFFLE 1500 to 150", 2, { { pid::space, 9.0f }, { pid::shuffle, 1500.0f } }, { { pid::space, 9.0f }, { pid::shuffle, 150.0f } } } };
+        const int before = 100, after = 100;      // blocks (1.1 s each)
+        for (const auto& k : cases)
+        {
+            auto put = [&] (SensuAudioProcessor& p, const Values& v) { for (const auto& [id, x] : v) setRaw (p, id, x); };
+            std::vector<float> y[3][2];                      // switched, A all along, B all along
+            for (int way = 0; way < 3; ++way)
+            {
+                auto p = makeProc (block, nullptr);
+                MemoryBlock stateB;
+                put (*p, k.b);
+                p->getStateInformation (stateB);
+                if (way == 0 && k.how == 0)
+                {
+                    p->setActiveSlot (1);
+                    for (auto* prm : p->getParameters())
+                        prm->setValueNotifyingHost (prm->getDefaultValue());
+                    put (*p, k.a);
+                }
+                else if (way == 1 || (way == 0 && k.how == 2))
+                {
+                    p = makeProc (block, nullptr);
+                    put (*p, k.a);
+                }
+                else if (way == 0)      // Undo: the first value is turned from b's to a's before the audio starts
+                {
+                    auto* prm = p->apvts.getParameter (k.a[0].first);
+                    prm->beginChangeGesture();
+                    prm->setValueNotifyingHost (prm->convertTo0to1 (k.a[0].second));
+                    prm->endChangeGesture();
+                }
+                p->reset();
+                AudioBuffer<float> buf (2, block);
+                MidiBuffer m;
+                for (int b = 0; b < before + after; ++b)
+                {
+                    if (b == before && way == 0)
+                    {
+                        if (k.how == 0) p->setActiveSlot (0);
+                        else if (k.how == 1) p->undo();
+                        else p->setStateInformation (stateB.getData(), (int) stateB.getSize());
+                    }
+                    for (int c = 0; c < 2; ++c)
+                        buf.copyFrom (c, 0, signal, c, b * block, block);
+                    fakeMs += 11;
+                    p->processBlock (buf, m);
+                    for (int c = 0; c < 2; ++c)
+                        y[way][c].insert (y[way][c].end(), buf.getReadPointer (c), buf.getReadPointer (c) + block);
+                }
+            }
+            const size_t at = (size_t) (before * block), later = at + (size_t) (0.12 * sr);
+            float apart = 0.0f, off = 0.0f, past = 0.0f;
+            for (int c = 0; c < 2; ++c)
+                for (size_t i = at; i < y[0][c].size(); ++i)
+                {
+                    apart = jmax (apart, std::abs (y[1][c][i] - y[2][c][i]));
+                    if (i >= later)
+                        off = jmax (off, std::abs (y[0][c][i] - y[2][c][i]));
+                    else
+                        past = jmax (past, y[0][c][i] - jmax (y[1][c][i], y[2][c][i]), jmin (y[1][c][i], y[2][c][i]) - y[0][c][i]);
+                }
+            check1 (String ("K16 ") + k.name + ": the two settings do differ (by up to " + String (apart, 3) + ")", apart > 0.02f);
+            check (String ("K16 ... from 0.12 s on the sound is the new settings' own (largest difference)"), off, 0.0f, 3.0e-4f);
+            check (String ("K16 ... and on the way there between the two (furthest past either)"), past, 0.0f, 0.02f);
+        }
+    }
+
+    //==========================================================================================================
+    auto proc = makeProc (block, nullptr);
+    GestureCounter gestures;
+    for (auto* p : proc->getParameters())
+        p->addListener (&gestures);
+    std::unique_ptr<AudioProcessorEditor> edOwner (proc->createEditorIfNeeded());
+    auto* ed = dynamic_cast<SensuAudioProcessorEditor*> (edOwner.get());
+    auto* view = &ed->getView();
+    view->useManualClockForTesting();
+
+    double simMs = 1000.0;
+    int audioPos = 0;
+    auto tickView = [&] (double ms)
+    {
+        simMs += ms;
+        view->tick (simMs);
+    };
+    auto runAudio = [&] (double seconds)
+    {
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer midi;
+        const int total = (int) (seconds * sr);
+        for (int done = 0; done < total; done += block)
+        {
+            if (audioPos + block > len) audioPos = 0;
+            for (int c = 0; c < 2; ++c)
+                buf.copyFrom (c, 0, signal, c, audioPos, block);
+            proc->processBlock (buf, midi);
+            audioPos += block;
+            fakeMs += 11;
+            tickView (1000.0 * block / sr);
+        }
+    };
+    auto settle = [&] { MessageManager::getInstance()->runDispatchLoopUntil (settleMs); };
+    auto param = [&] (const String& id) { return proc->apvts.getParameter (id); };
+    auto setP = [&] (const String& id, float v) { auto* p = param (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    auto get = [&] (const String& id) { auto* p = param (id); return p->convertFrom0to1 (p->getValue()); };
+
+    auto src = Desktop::getInstance().getMainMouseSource();
+    int64 clock = 1000000;
+    auto mk = [&] (Component& c, Point<float> pos, Point<float> down, int clicks, bool dragged, ModifierKeys mods)
+    {
+        const Time t (++clock);
+        return MouseEvent (src, pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
+                           MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
+                           &c, &c, t, down, t, clicks, dragged);
+    };
+    const ModifierKeys left (ModifierKeys::leftButtonModifier);
+    auto dragRaw = [&] (Component& c, Point<float> a, Point<float> b, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier))
+    {
+        c.mouseDown (mk (c, a, a, 1, false, mods));
+        for (int s = 1; s <= 8; ++s)
+            c.mouseDrag (mk (c, a + (b - a) * ((float) s / 8.0f), a, 1, true, mods));
+        c.mouseUp (mk (c, b, a, 1, true, mods));
+    };
+    auto clickRaw = [&] (Component& c, Point<float> a, ModifierKeys mods = ModifierKeys (ModifierKeys::leftButtonModifier), int clicks = 1)
+    {
+        c.mouseDown (mk (c, a, a, clicks, false, mods));
+        c.mouseUp (mk (c, a, a, clicks, false, mods));
+    };
+    auto doubleClickRaw = [&] (Component& c, Point<float> a)
+    {
+        clickRaw (c, a, left, 1);
+        clickRaw (c, a, left, 2);
+        c.mouseDoubleClick (mk (c, a, a, 2, false, left));
+    };
+    auto wheelRaw = [&] (Component& c, float delta, bool smooth = false)
+    {
+        MouseWheelDetails w;
+        w.deltaX = 0.0f;
+        w.deltaY = delta;
+        w.isReversed = false;
+        w.isSmooth = smooth;
+        w.isInertial = false;
+        const auto centre = c.getLocalBounds().toFloat().getCentre();
+        c.mouseWheelMove (mk (c, centre, centre, 0, false, ModifierKeys()), w);
+    };
+    auto typeInto = [&] (ValueWell& v, const String& text)
+    {
+        v.showEditor();
+        if (auto* te = v.getCurrentTextEditor())
+            te->setText (text, false);
+        v.hideEditor (false);       // what Enter does
+    };
+    auto centreOf = [] (Component& c) { return c.getLocalBounds().toFloat().getCentre(); };
+    auto deg = [] (float radians) { return radians * 180.0f / MathConstants<float>::pi; };
+
+    say ("editor tests (settle " + String (settleMs) + " ms):");
+
+    // ================================================================ U1 sizes
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        const int want[5][2] = { { 900, 450 }, { 1200, 600 }, { 1500, 750 }, { 1800, 900 }, { 2400, 1200 } };
+        for (int i = 0; i < 5; ++i)
+        {
+            theme.setScale (kScales[i]);
+            const auto img = snapshot (*ed);
+            check1 ("U1 scale " + String (juce::roundToInt (kScales[i] * 100.0f)) + " %: window " + String (ed->getWidth()) + " x " + String (ed->getHeight())
+                        + ", snapshot " + String (img.getWidth()) + " x " + String (img.getHeight()),
+                    ed->getWidth() == want[i][0] && ed->getHeight() == want[i][1] && img.getWidth() == want[i][0] && img.getHeight() == want[i][1]
+                        && ed->getWidth() == 2 * ed->getHeight());
+        }
+        theme.setScale (1.0f);
+    }
+
+    // ================================================================ U14 nothing is redrawn at rest
+    {
+        settle();
+        for (int k = 0; k < 20; ++k)
+            tickView (16.7);
+        const int before = getRedrawCount();
+        for (int k = 0; k < 100; ++k)
+            tickView (16.7);
+        check ("U14 at rest (no audio): redraws of moving parts in 100 ticks", (float) (getRedrawCount() - before), 0.0f, 0.0f);
+        check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
+        check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
+        checkText ("version in the hint bar", view->versionLabel.getText(), "Sensu " JucePlugin_VersionString);
+        // nothing in the window keeps the keyboard after a click (Enter would press a button instead of reaching the host)
+        int keep = 0;
+        for (auto* c : view->getChildren())
+            if (c->getWantsKeyboardFocus())
+                ++keep;
+        check ("no button, knob, lever or well wants the keyboard focus", (float) keep, 0.0f, 0.0f);
+        checkText ("first open: default hint", view->hintLabel.getText(), MainView::defaultHint());
+    }
+    view->lowMono->setAnimationForTesting (false);
+
+    // ================================================================ U2 / U2b lettering
+    auto textChecks = [&] (const String& label)
+    {
+        // the panel is drawn again here at the current font width
+        {
+            Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
+            Graphics g (img);
+            drawFaceplate (g, pal());
+        }
+        const auto& texts = engraveLog();
+        auto solids = solidsLog();
+        for (auto* b : std::initializer_list<Component*> { &view->aButton, &view->bButton, &view->copyButton, &view->undoButton,
+                                                           &view->redoButton, &view->gearButton, &view->monoButton, &view->sideButton, &view->matchButton })
+            solids.push_back ({ b->getBounds().toFloat(), false, "button" });
+        float worstFit = 1.0e9f, minFont = 1.0e9f;
+        String worstText;
+        for (const auto& t : texts)
+        {
+            if (t.box.getWidth() - t.neededWidth < worstFit)
+            {
+                worstFit = t.box.getWidth() - t.neededWidth;
+                worstText = t.text;
+            }
+            minFont = jmin (minFont, t.fontHeight);
+        }
+        check1 (label + " every text has its room (" + String ((int) texts.size()) + " texts, tightest '" + worstText + "' "
+                    + String (worstFit, 1) + " px to spare)", worstFit >= 0.0f);
+        check1 (label + " smallest text " + String (minFont, 1) + " px >= 15", minFont >= kMinFontHeight - 1.0e-3f);
+        int overlaps = 0;
+        for (size_t i = 0; i < texts.size(); ++i)
+            for (size_t j = i + 1; j < texts.size(); ++j)
+                if (texts[i].ink.expanded (1.0f).intersects (texts[j].ink))
+                {
+                    ++overlaps;
+                    say ("    text overlap: '" + texts[i].text + "' / '" + texts[j].text + "'");
+                }
+        check1 (label + " no two texts overlap", overlaps == 0);
+        int hits = 0;
+        for (const auto& t : texts)
+            for (const auto& s : solids)
+            {
+                if (t.group == "fan" && s.name == "window")
+                    continue;
+                bool hit;
+                if (s.circle)
+                {
+                    const auto cc = s.r.getCentre();
+                    const float rr = s.r.getWidth() * 0.5f + (s.name == "cap" ? 2.0f : 0.0f);
+                    const float nx = jlimit (t.ink.getX(), t.ink.getRight(), cc.x), ny = jlimit (t.ink.getY(), t.ink.getBottom(), cc.y);
+                    hit = Point<float> (nx, ny).getDistanceFrom (cc) < rr;
+                }
+                else
+                {
+                    hit = t.ink.intersects (s.r.expanded (1.0f));
+                }
+                if (hit)
+                {
+                    ++hits;
+                    say ("    text '" + t.text + "' touches " + s.name + " at " + s.r.toString());
+                }
+            }
+        check1 (label + " no text touches a cap, lever, lamp, screw, well, button, or the window's frame", hits == 0);
+        int outside = 0;
+        for (const auto& t : texts)
+            if (t.ink.getX() < geo::kEar || t.ink.getRight() > (float) geo::kWidth - geo::kEar || t.ink.getBottom() > geo::kHintTop)
+            {
+                ++outside;
+                say ("    outside the panel: " + t.text);
+            }
+        check1 (label + " every text between the ears and above the hint bar", outside == 0);
+        // the longest values fit their wells
+        float worstWell = 1.0e9f;
+        String worstWellText;
+        auto fits = [&] (const String& t, float room)
+        {
+            const float spare = room - 8.0f - textWidth (uiFont (16.0f, true), t);
+            if (spare < worstWell)
+            {
+                worstWell = spare;
+                worstWellText = t;
+            }
+        };
+        for (int k = 0; k < kNumKnobs; ++k)
+            for (int i = 0; i <= 200; ++i)
+                fits (textForValue (knobSpec (k).paramID, param (knobSpec (k).paramID)->convertFrom0to1 ((float) i / 200.0f)), (float) view->wells[k]->getWidth());
+        for (const auto& t : lowMonoTexts())
+            fits (t, (float) view->lowMonoWell().getWidth());
+        for (auto t : { "+12.0 dB", "-12.0 dB", "-" })
+            fits (t, (float) view->loudness.getWidth());
+        check1 (label + " every value fits its well (tightest '" + worstWellText + "' " + String (worstWell, 1) + " px to spare)", worstWell >= 0.0f);
+        check1 (label + " the widths under the fan fit", textWidth (uiFont (15.0f, true), String::fromUTF8 (u8"OUT 180\u00B0")) <= fanTextBox (true).getWidth()
+                                                             && textWidth (uiFont (15.0f, true), String::fromUTF8 (u8"IN 180\u00B0")) <= fanTextBox (false).getWidth());
+        for (auto* b : { &view->undoButton, &view->redoButton, &view->copyButton, &view->monoButton, &view->sideButton, &view->matchButton })
+            for (const auto& t : { b->getButtonText(), String ("Copy to A") })
+            {
+                if (b != &view->copyButton && t == "Copy to A")
+                    continue;
+                const float need = textWidth (uiFont (16.0f, true), t);
+                check1 (label + " '" + t + "' fits its button (" + String (need, 1) + " of " + String (b->getWidth()) + " px)", need <= (float) b->getWidth() - 8.0f);
+            }
+    };
+    textChecks ("U2");
+    {
+        Array<Label*> labels;
+        collectLabels (*ed, labels);
+        bool allOne = true;
+        for (auto* l : labels)
+            allOne = allOne && l->getMinimumHorizontalScale() == 1.0f;
+        check1 ("U2 no label is squeezed (" + String (labels.size()) + " labels, minimum horizontal scale 1)", allOne);
+    }
+    setFontStretchForTesting (1.12f);
+    textChecks ("U2b font 12 % wider:");
+    setFontStretchForTesting (1.0f);
+    check1 ("U2b font width back to normal", getFontStretch() == 1.0f
+                && std::abs (textWidth (uiFont (16.0f), "LOW MONO") - GlyphArrangement::getStringWidth (Font (FontOptions (uiTypefaceName(), 16.0f, Font::plain)), "LOW MONO")) < 0.01f);
+    {
+        // drawn again at the normal width for the tests below
+        Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
+        Graphics g (img);
+        drawFaceplate (g, pal());
+    }
+
+    // ================================================================ hints (U2: they fit; U13: they start with the name)
+    auto allHints = [&] (bool mac)
+    {
+        StringArray h;
+        std::function<void (Component&)> walk = [&] (Component& c)
+        {
+            if (c.getProperties().contains ("hint"))
+                h.add (keyNames (c.getProperties()["hint"].toString(), mac));
+            for (auto* ch : c.getChildren())
+                walk (*ch);
+        };
+        walk (*view);
+        h.add (MainView::defaultHint());
+        h.add (ko (u8"Copy to A — 지금 설정을 A에 그대로 복사합니다"));
+        h.add (ko (u8"모노 트랙에는 좌우가 없어 쓰이지 않습니다. 스테레오 트랙이나 버스에 걸어 주세요"));
+        h.add (ko (u8"MATCH — 소리를 1초 넘게 재생한 뒤에 눌러 주세요 (설정을 바꾸면 그때부터 다시 잽니다)"));
+        h.add (ko (u8"MATCH — OUTPUT을 끝까지(-12.0 dB) 돌렸지만 크기 차이가 더 큽니다"));
+        h.add (ko (u8"MATCH — OUTPUT을 -12.0 dB로 맞췄습니다. IN을 내렸을 때와 같은 크기입니다"));
+        return h;
+    };
+    {
+        const float room = (float) view->hintLabel.getWidth();
+        for (bool mac : { false, true })
+        {
+            const auto hints = allHints (mac);
+            float longest = 0.0f;
+            String longestText;
+            for (const auto& t : hints)
+            {
+                const float w = textWidth (uiFont (16.0f), t);
+                if (w > longest) { longest = w; longestText = t; }
+            }
+            check1 (String ("U2 hints (") + (mac ? "Mac" : "Windows") + " keys, " + String (hints.size()) + "): longest " + String (longest, 0) + " of "
+                        + String (room, 0) + " px (" + String (100.0f * longest / room, 1) + " %) <= 90 %", longest <= 0.9f * room);
+            if (longest > 0.9f * room)
+                say ("    longest: " + longestText);
+        }
+    }
+
+    // ================================================================ U13 hints name their control
+    {
+        struct H { Component* c; String name; };
+        std::vector<H> want;
+        for (int k = 0; k < kNumKnobs; ++k)
+        {
+            want.push_back ({ view->knobs[k], knobSpec (k).caption });
+            want.push_back ({ view->wells[k], knobSpec (k).caption });
+        }
+        want.push_back ({ view->lowMono.get(), "LOW MONO" });
+        want.push_back ({ &view->lowMonoWell(), "LOW MONO" });
+        want.push_back ({ view->inLever.get(), "IN" });
+        want.push_back ({ &view->overLamp, "OVER" });
+        want.push_back ({ &view->loudness, "LOUDNESS" });
+        want.push_back ({ &view->matchButton, "MATCH" });
+        want.push_back ({ &view->monoButton, "MONO" });
+        want.push_back ({ &view->sideButton, "SIDE" });
+        want.push_back ({ &view->aButton, "A / B" });
+        want.push_back ({ &view->bButton, "A / B" });
+        want.push_back ({ &view->copyButton, "Copy to B" });
+        want.push_back ({ &view->undoButton, "Undo" });
+        want.push_back ({ &view->redoButton, "Redo" });
+        want.push_back ({ &view->gearButton, ko (u8"설정(톱니)") });
+        int bad = 0;
+        for (const auto& w : want)
+        {
+            const auto h = view->hintFor (w.c);
+            if (! h.startsWith (w.name + " "))
+            {
+                ++bad;
+                say ("    hint of " + w.name + ": " + h);
+            }
+        }
+        check1 ("U13 every control's hint starts with its name (" + String ((int) want.size()) + " controls)", bad == 0);
+        check1 ("U13 the fan and the bar have hints too", view->hintFor (&view->fan) != MainView::defaultHint() && view->hintFor (&view->correlation) != MainView::defaultHint());
+        const auto outHint = view->hintFor (view->knobs[kOutputKnob]);
+       #if JUCE_MAC
+        check1 ("U13 the Mac build names Cmd", outHint.contains ("Cmd+") && ! outHint.contains ("Ctrl"));
+       #else
+        check1 ("U13 the Windows build names Ctrl", outHint.contains ("Ctrl+") && ! outHint.contains ("Cmd"));
+       #endif
+    }
+
+    // ================================================================ U3 LOW MONO, the knob with detents
+    {
+        auto& kn = *view->lowMono;
+        int bad = 0;
+        for (int i = 0; i < kNumLowMono; ++i)
+        {
+            setP (pid::lowMono, (float) i);
+            if (std::abs (kn.getShownAngleDeg() - lowMonoAngleDeg (i)) > 0.01f || kn.getIndex() != i)
+                ++bad;
+        }
+        check1 ("U3 every position of LOW MONO at its angle, its dot lit", bad == 0);
+        bad = 0;
+        for (int j = 0; j < 3; ++j)
+        {
+            setP (pid::lowMono, (float) (kLowMonoLabelAt[j] == 0 ? kNumLowMono - 1 : 0));
+            fakeMs += 1000;
+            clickRaw (kn, kn.labelCentre (j));
+            bad += juce::roundToInt (get (pid::lowMono)) != kLowMonoLabelAt[j] ? 1 : 0;
+        }
+        check1 ("U3 a click on each number goes there", bad == 0);
+        bad = 0;
+        for (int i = 0; i < kNumLowMono; ++i)
+        {
+            setP (pid::lowMono, (float) (i == 0 ? kNumLowMono - 1 : 0));
+            fakeMs += 1000;
+            clickRaw (kn, kn.dotCentre (i));
+            bad += juce::roundToInt (get (pid::lowMono)) != i ? 1 : 0;
+        }
+        check1 ("U3 a click on each dot goes there", bad == 0);
+        setP (pid::lowMono, 2.0f);
+        clickRaw (kn, kn.capCentre());
+        check ("U3 a click on the cap changes nothing", get (pid::lowMono), 2.0f, 0.0f);
+        const float px = SteppedKnob::kPixelsPerStep;
+        setP (pid::lowMono, 1.0f);
+        dragRaw (kn, kn.capCentre(), kn.capCentre() + Point<float> (0.0f, -2.0f * px - 1.0f));
+        check ("U3 dragged up two steps: two positions up", get (pid::lowMono), 3.0f, 0.0f);
+        dragRaw (kn, kn.capCentre(), kn.capCentre() + Point<float> (px + 1.0f, 0.0f));
+        check ("U3 dragged right one step: one more", get (pid::lowMono), 4.0f, 0.0f);
+        dragRaw (kn, kn.capCentre(), kn.capCentre() + Point<float> (0.0f, 40.0f * px));
+        check ("U3 dragged far down: OFF", get (pid::lowMono), 0.0f, 0.0f);
+        dragRaw (kn, kn.capCentre(), kn.capCentre() + Point<float> (0.0f, -40.0f * px));
+        check ("U3 dragged far up: the last", get (pid::lowMono), (float) (kNumLowMono - 1), 0.0f);
+        setP (pid::lowMono, 2.0f);
+        fakeMs += 1000;
+        wheelRaw (kn, 0.5f);
+        check ("U3 wheel up one notch", get (pid::lowMono), 3.0f, 0.0f);
+        wheelRaw (kn, -0.5f);
+        check ("U3 wheel down one notch", get (pid::lowMono), 2.0f, 0.0f);
+        for (int j = 0; j < 3; ++j)
+            wheelRaw (kn, 0.1f, true);
+        check ("U3 a trackpad's 3 x 0.1: one position", get (pid::lowMono), 3.0f, 0.0f);
+       #if JUCE_WINDOWS
+        // a touchpad's scroll comes as many messages under one notch (120 units; JUCE: 0.5 * units / 256 each)
+        auto units = [&] (int u) { wheelRaw (kn, 0.5f * (float) u / 256.0f); };
+        setP (pid::lowMono, 2.0f);
+        for (int j = 0; j < 9; ++j)
+            units (12);
+        check ("U3 nine tenths of a notch: nothing yet", get (pid::lowMono), 2.0f, 0.0f);
+        units (12);
+        check ("U3 the tenth: one position", get (pid::lowMono), 3.0f, 0.0f);
+        clock += 2000;
+       #endif
+        doubleClickRaw (kn, kn.capCentre());
+        check ("U3 double-click = OFF", get (pid::lowMono), 0.0f, 0.0f);
+
+        // where the mouse reaches a control, no other control is in the way: asked pixel by pixel, as the window does it
+        int wrong = 0, reached = 0;
+        for (auto* c : view->getChildren())
+        {
+            if (c == &view->hintLabel || c == &view->versionLabel || c == &view->attackRing)
+                continue;
+            for (int y = 0; y < c->getHeight(); ++y)
+                for (int x = 0; x < c->getWidth(); ++x)
+                {
+                    if (! c->hitTest (x, y))
+                        continue;
+                    ++reached;
+                    auto* at = view->getComponentAt (c->getPosition() + Point<int> (x, y));
+                    if (at != c && ! c->isParentOf (at) && ++wrong <= 5)
+                        say ("    " + c->getBounds().toString() + " is covered at " + String (c->getX() + x) + ", " + String (c->getY() + y) + " by "
+                             + (at != nullptr ? at->getBounds().toString() : String ("nothing")));
+                }
+        }
+        check1 ("U3 no control covers another one's click area (" + String (reached) + " pixels)", wrong == 0 && reached > 50000);
+    }
+
+    // ================================================================ U4 the turning knobs and their wells
+    {
+        for (int k = 0; k < kNumKnobs; ++k)
+        {
+            const auto& s = knobSpec (k);
+            int bad = 0;
+            for (const auto& [v, text] : s.labels)
+            {
+                setP (s.paramID, v);
+                const float want = geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * param (s.paramID)->getValue();
+                const float engraved = knobAngle (k, v) + 2.0f * MathConstants<float>::pi;
+                if (std::abs (deg (view->knobs[k]->getPointerAngle() - want)) > 0.1f || std::abs (deg (view->knobs[k]->getPointerAngle() - engraved)) > 0.5f)
+                    ++bad;
+            }
+            check1 ("U4 " + s.caption + ": the pointer stands at each engraved number (" + String ((int) s.labels.size()) + ")", bad == 0);
+        }
+        struct T { int k; const char* typed; const char* shown; };
+        for (auto t : { T { kWidthKnob, "+1.5", "+1.5 dB" }, T { kWidthKnob, "-0", "0.0 dB" }, T { kSpaceKnob, "99", "+9.0 dB" }, T { kShuffleKnob, "1.2k", "1200 Hz" },
+                        T { kAttackKnob, "-20", "-12.0 dB" }, T { kLengthKnob, "45", "45 ms" }, T { kFocusKnob, "-30", "Low 30" }, T { kFocusKnob, "high 12", "High 12" },
+                        T { kDriveKnob, "37.5", "37.5 %" }, T { kDriveKnob, "150", "100 %" }, T { kOutputKnob, "-1,5 dB", "-1.5 dB" } })
+        {
+            typeInto (*view->wells[t.k], t.typed);
+            checkText ("U4 " + knobSpec (t.k).caption + " typed '" + t.typed + "'", view->wells[t.k]->getText(), t.shown);
+        }
+        typeInto (view->lowMonoWell(), "105");
+        checkText ("U4 LOW MONO typed 105: the nearest position", view->lowMonoWell().getText(), "100 Hz");
+        typeInto (view->lowMonoWell(), "off");
+        checkText ("U4 LOW MONO typed off", view->lowMonoWell().getText(), "Off");
+        auto& dw = *view->wells[kDriveKnob];
+        typeInto (dw, "60");
+        for (const char* junk : { "", "abc", " ", "-", "%" })
+        {
+            typeInto (dw, junk);
+            check ("U4 DRIVE typed '" + String (junk) + "': unchanged", get (pid::drive), 60.0f, 0.01f);
+        }
+        checkText ("U4 ... and the well shows the value again", dw.getText(), "60 %");
+        // automation moves the parameter while a value for it is being typed: the box stays open and the typed value counts
+        {
+            dw.showEditor();
+            if (auto* te = dw.getCurrentTextEditor())
+                te->setText ("42", false);
+            setP (pid::drive, 80.0f);
+            tickView (16.7);
+            check1 ("U4 DRIVE moved by the host while a value is typed: the text box stays", dw.isBeingEdited() && dw.getCurrentTextEditor()->getText() == "42");
+            dw.hideEditor (false);
+            check ("U4 ... Enter: the typed value", get (pid::drive), 42.0f, 0.01f);
+            dw.showEditor();
+            if (auto* te = dw.getCurrentTextEditor())
+                te->setText ("13", false);
+            setP (pid::drive, 70.0f);
+            dw.hideEditor (true);      // Esc
+            tickView (16.7);
+            checkText ("U4 ... Esc: the host's value stays and is shown", dw.getText(), "70 %");
+        }
+        // Ctrl (Cmd on a Mac) + drag: a tenth of the movement; the key pressed in the middle of a drag: no jump
+        for (int k = 0; k < kNumKnobs; ++k)
+        {
+            auto& kn = *view->knobs[k];
+            const String id = knobSpec (k).paramID, nm = "U4 " + knobSpec (k).caption;
+            const ModifierKeys fine (ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier);
+            auto prop = [&] { return param (id)->getValue(); };
+            auto dragUp = [&] (int events, float px, std::function<ModifierKeys (int)> mods)
+            {
+                param (id)->setValueNotifyingHost (0.3f);
+                const float from = prop();
+                const auto a = centreOf (kn);
+                kn.mouseDown (mk (kn, a, a, 1, false, mods (0)));
+                float largest = 0.0f, last = from;
+                for (int j = 1; j <= events; ++j)
+                {
+                    kn.mouseDrag (mk (kn, a + Point<float> (0.0f, -px * (float) j), a, 1, true, mods (j)));
+                    largest = jmax (largest, std::abs (prop() - last));
+                    last = prop();
+                }
+                kn.mouseUp (mk (kn, a + Point<float> (0.0f, -px * (float) events), a, 1, true, mods (events)));
+                return std::pair<float, float> { prop() - from, largest };
+            };
+            const float coarse = dragUp (8, 5.0f, [&] (int) { return left; }).first, slow = dragUp (40, 1.0f, [&] (int) { return fine; }).first;
+            const auto mid = dragUp (40, 1.0f, [&] (int j) { return j <= 20 ? left : fine; });
+            const float tol = 0.007f;            // (steps of 0.1 dB, 1 ms ...)
+            check1 (nm + ": 40 px = 16 % of the way, with Ctrl / Cmd a tenth of that, pressed half way 8.8 %, no jump (" + String (coarse, 3) + ", " + String (slow, 3)
+                        + ", " + String (mid.first, 3) + ", largest step " + String (mid.second, 3) + ")",
+                    std::abs (coarse - 0.16f) < tol && std::abs (slow - 0.016f) < tol && std::abs (mid.first - 0.088f) < tol && mid.second <= 0.0125f);
+            fakeMs += 1000;
+            setP (id, knobSpec (k).lo);
+            kn.mouseDoubleClick (mk (kn, centreOf (kn), centreOf (kn), 2, false, left));
+            check (nm + ": double-click = the default", param (id)->getValue(), param (id)->getDefaultValue(), 1.0e-4f);
+            fakeMs += 1000;
+        }
+    }
+
+    // ================================================================ U5 the lever, LISTEN, a mono track
+    {
+        auto& lv = *view->inLever;
+        clickRaw (lv, lv.leverCentre());
+        check1 ("U5 IN: a click bypasses, the lever is down", get (pid::bypass) > 0.5f && ! lv.isUp());
+        setP (pid::bypass, 0.0f);
+        check1 ("U5 ... and follows the host", lv.isUp());
+        const int steps = proc->getHistorySizeForTesting();
+        auto listen = [&] { return juce::roundToInt (get (pid::listen)); };
+        view->monoButton.onClick();
+        check1 ("U5 MONO: on, its button lit", listen() == 1 && view->monoButton.getToggleState() && ! view->sideButton.getToggleState());
+        view->sideButton.onClick();
+        check1 ("U5 SIDE instead", listen() == 2 && ! view->monoButton.getToggleState() && view->sideButton.getToggleState());
+        view->sideButton.onClick();
+        check1 ("U5 SIDE again: stereo", listen() == 0 && ! view->sideButton.getToggleState());
+        setP (pid::listen, 1.0f);
+        tickView (16.7);
+        check1 ("U5 the host switches it: the button follows", view->monoButton.getToggleState());
+        view->monoButton.onClick();
+        check ("U5 listening is no undo step", (float) (proc->getHistorySizeForTesting() - steps), 0.0f, 0.0f);
+        // on a mono track there are no sides: their controls are greyed and say why; the centre's work
+        auto pm = std::make_unique<SensuAudioProcessor>();
+        pm->setPlayConfigDetails (1, 1, sr, block);
+        pm->prepareToPlay (sr, block);
+        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+        auto& vm = dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView();
+        vm.useManualClockForTesting();
+        vm.tick (1000.0);
+        int wrong = 0;
+        for (auto* c : std::initializer_list<Component*> { vm.knobs[kWidthKnob], vm.knobs[kSpaceKnob], vm.knobs[kShuffleKnob], vm.wells[kWidthKnob], vm.lowMono.get(),
+                                                           &vm.lowMonoWell(), &vm.monoButton, &vm.sideButton })
+            if (c->getAlpha() > 0.5f || ! vm.hintFor (c).startsWith (ko (u8"모노 트랙에는")))
+                ++wrong;
+        for (auto* c : std::initializer_list<Component*> { vm.knobs[kAttackKnob], vm.knobs[kLengthKnob], vm.knobs[kFocusKnob], vm.knobs[kDriveKnob], vm.knobs[kOutputKnob],
+                                                           &vm.matchButton, vm.inLever.get() })
+            if (c->getAlpha() < 1.0f)
+                ++wrong;
+        check ("U5 mono track: the sides' controls greyed with a hint that says why, the others clear (wrong ones)", (float) wrong, 0.0f, 0.0f);
+        AudioBuffer<float> one (1, block);
+        MidiBuffer m;
+        for (int k = 0; k < 100; ++k)
+        {
+            one.copyFrom (0, 0, signal, 0, k * block, block);
+            pm->processBlock (one, m);
+            vm.tick (1000.0 + 10.7 * (k + 1));
+        }
+        check ("U5 mono track: the fan stays shut (half its opening, degrees)", vm.fan.getWidthAfter(), 0.0f, 0.01f);
+        check ("U5 ... the correlation is +1", vm.correlation.getValue(), 1.0f, 1.0e-4f);
+        pm->editorBeingDeleted (em.get());
+    }
+
+    // ================================================================ U6 OVER, and a window that is opened later
+    {
+        for (int k = 0; k < 30; ++k)
+            tickView (16.7);
+        proc->outPeak.store (1.2f);
+        proc->blockCount.fetch_add (1);
+        const double t0 = simMs + 1.0;
+        view->tick (t0);
+        for (int k = 0; k < 60; ++k)
+        {
+            simMs = t0 + 1499.0 * (k + 1) / 60.0;
+            view->tick (simMs);
+        }
+        check ("U6 OVER at 1499 ms: still full", view->overLamp.getBrightness(), 1.0f, 0.0f);
+        simMs = t0 + 1501.0;
+        view->tick (simMs);
+        check1 ("U6 OVER at 1501 ms: falling (" + String (view->overLamp.getBrightness(), 3) + ")", view->overLamp.getBrightness() < 1.0f);
+        auto po = makeProc (block, nullptr);
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer m;
+        int pos = 0;
+        auto play = [&] (float gain)
+        {
+            for (int c = 0; c < 2; ++c)
+                buf.copyFrom (c, 0, signal, c, pos, block);
+            buf.applyGain (gain);
+            pos += block;
+            fakeMs += 11;
+            po->processBlock (buf, m);
+        };
+        setRaw (*po, pid::output, 12.0f);
+        setRaw (*po, pid::attack, 12.0f);
+        for (int k = 0; k < 60; ++k)
+            play (1.0f);
+        check1 ("U6 the output was over 0 dBFS before the window opened (" + String (po->outPeak.load(), 2) + ")", po->outPeak.load() > 1.0f);
+        std::unique_ptr<AudioProcessorEditor> eo (po->createEditorIfNeeded());
+        auto& vo = dynamic_cast<SensuAudioProcessorEditor*> (eo.get())->getView();
+        vo.useManualClockForTesting();
+        for (int k = 1; k <= 3; ++k)
+            vo.tick (1000.0 + 16.7 * k);
+        check1 ("U6 ... the window opens with OVER dark, the ring empty and the fan closed",
+                vo.overLamp.getTarget() == 0.0f && vo.overLamp.getBrightness() == 0.0f && vo.attackRing.getShownDb() == 0.0f && vo.fan.getWidthAfter() < 0.0f);
+        bool lit = false;
+        for (int k = 0; k < 60 && ! lit; ++k)
+        {
+            play (1.0f);
+            vo.tick (1100.0 + 10.7 * k);
+            lit = vo.overLamp.getTarget() == 1.0f;
+        }
+        check1 ("U6 ... the next hit over 0 dBFS lights OVER", lit);
+        po->editorBeingDeleted (eo.get());
+        float lum[3];
+        const float levels[3] = { 0.0f, 0.25f, 1.0f };
+        for (int k = 0; k < 3; ++k)
+        {
+            view->overLamp.setBrightnessForTesting (levels[k]);
+            const auto img = snapshot (view->overLamp);
+            lum[k] = img.getPixelAt (img.getWidth() / 2, img.getHeight() / 2 + 2).getPerceivedBrightness();
+        }
+        check1 ("U6 the lamp is drawn brighter the brighter it is (" + String (lum[0], 2) + ", " + String (lum[1], 2) + ", " + String (lum[2], 2) + ")", lum[0] < lum[1] && lum[1] < lum[2]);
+        view->overLamp.setBrightnessForTesting (0.0f);
+    }
+
+    // ================================================================ U20 the fan and the bar under it show what is so
+    {
+        Random rng (3);
+        struct Sound { const char* name; int kind; float half, correlation; };
+        const Sound sounds[] = { { "the same on both sides", 0, 0.0f, 1.0f }, { "the left side alone", 1, 45.0f, 0.0f }, { "two sides with nothing in common", 2, 45.0f, 0.0f },
+                                 { "left turned round on the right", 3, 90.0f, -1.0f }, { "the right side 6 dB down", 4, 18.4f, 1.0f } };
+        for (const auto& s : sounds)
+            for (float width : { 0.0f, 6.0f })
+            {
+                auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::width, width); });
+                std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+                auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
+                v.useManualClockForTesting();
+                AudioBuffer<float> buf (2, block);
+                MidiBuffer m;
+                for (int k = 0; k < 280; ++k)
+                {
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const float a = 0.3f * (rng.nextFloat() - 0.5f), b = 0.3f * (rng.nextFloat() - 0.5f);
+                        buf.setSample (0, i, a);
+                        buf.setSample (1, i, s.kind == 0 ? a : s.kind == 1 ? 0.0f : s.kind == 2 ? b : s.kind == 3 ? -a : 0.5012f * a);
+                    }
+                    fakeMs += 11;
+                    p->processBlock (buf, m);
+                    v.tick (1000.0 + 10.7 * k);
+                }
+                // WIDTH raises the side by its dB: the angle whose tangent is side over mid follows
+                const float want = s.half >= 90.0f ? 90.0f : deg (std::atan (std::tan (s.half * MathConstants<float>::pi / 180.0f) * std::pow (10.0f, width / 20.0f)));
+                check1 (String ("U20 ") + s.name + ", WIDTH " + String (width, 0) + ": the fan opens " + String (v.fan.getWidthAfter(), 1) + " degrees to each side (want " + String (want, 1)
+                            + "), its marks stand at " + String (v.fan.getWidthBefore(), 1) + " (want " + String (s.half, 1) + ")",
+                        std::abs (v.fan.getWidthAfter() - want) < 1.2f && std::abs (v.fan.getWidthBefore() - s.half) < 1.2f);
+                if (width == 0.0f)
+                    check (String ("U20 ") + s.name + ": the correlation", v.correlation.getValue(), s.correlation, 0.05f);
+                check1 (String ("U20 ") + s.name + ": it has dots, all in the upper half", v.fan.getNumDots() > 1000);
+                if (s.kind == 2 && width > 0.0f)
+                {
+                    checkText ("U20 the widths are written under it", v.fan.widthText (false) + v.fan.widthText (true),
+                               String::fromUTF8 (u8"IN 90\u00B0OUT ") + String (juce::roundToInt (2.0f * v.fan.getWidthAfter())) + String::fromUTF8 (u8"\u00B0"));
+                    setRaw (*p, pid::bypass, 1.0f);
+                    for (int k = 0; k < 100; ++k)
+                    {
+                        for (int c = 0; c < 2; ++c)
+                            for (int i = 0; i < block; ++i)
+                                buf.setSample (c, i, 0.3f * (rng.nextFloat() - 0.5f));
+                        p->processBlock (buf, m);
+                        v.tick (4000.0 + 10.7 * k);
+                    }
+                    check ("U20 bypassed: the fan shows the input (half its opening, degrees)", v.fan.getWidthAfter(), 45.0f, 3.0f);
+                }
+                const float dotsBefore = (float) v.fan.getNumDots();
+                for (int k = 0; k < 90; ++k)
+                    v.tick (6000.0 + 16.7 * k);
+                check1 (String ("U20 ") + s.name + ": the sound stops: the fan folds up, the dots and the correlation go", dotsBefore > 0.0f && v.fan.getNumDots() == 0
+                            && v.fan.getWidthAfter() < 0.0f && ! v.correlation.isLit());
+                const int still = getRedrawCount();
+                for (int k = 0; k < 60; ++k)
+                    v.tick (8000.0 + 16.7 * k);
+                check (String ("U20 ") + s.name + ": then nothing is redrawn", (float) (getRedrawCount() - still), 0.0f, 0.0f);
+                p->editorBeingDeleted (e.get());
+            }
+    }
+
+    // ================================================================ U21 the ring shows what ATTACK does
+    for (float attack : { 12.0f, -8.0f, 0.0f })
+    {
+        auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::attack, attack); });
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+        auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
+        v.useManualClockForTesting();
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer m;
+        float most = 0.0f, least = 99.0f;
+        for (int k = 0; k < 280; ++k)
+        {
+            for (int c = 0; c < 2; ++c)
+                buf.copyFrom (c, 0, signal, c, k * block, block);
+            fakeMs += 11;
+            p->processBlock (buf, m);
+            v.tick (1000.0 + 10.7 * k);
+            if (k > 60)
+            {
+                if (std::abs (v.attackRing.getShownDb()) > std::abs (most)) most = v.attackRing.getShownDb();
+                least = jmin (least, std::abs (v.attackRing.getShownDb()));
+            }
+        }
+        check1 ("U21 ATTACK " + signedDbText (attack) + ", hits twice a second each: the ring goes to " + signedDbText (most) + " and back to " + String (least, 1),
+                attack == 0.0f ? most == 0.0f : std::abs (most - attack) < 0.35f * std::abs (attack) && most * attack > 0.0f && least < 0.35f * std::abs (attack));
+        p->editorBeingDeleted (e.get());
+    }
+
+    // ================================================================ U22 LOUDNESS and MATCH
+    {
+        auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::width, 9.0f); setRaw (q, pid::attack, 9.0f); setRaw (q, pid::space, 6.0f); });
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+        auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
+        v.useManualClockForTesting();
+        double t = 1000.0;
+        v.tick (t);
+        checkText ("U22 nothing has played: the loudness well", v.loudness.getText(), "-");
+        v.matchButton.onClick();
+        check1 ("U22 MATCH now: says that it needs sound, changes nothing", v.hintLabel.getText().startsWith ("MATCH") && v.hintLabel.getText().contains (ko (u8"재생한 뒤에"))
+                    && p->apvts.getRawParameterValue (pid::output)->load() == 0.0f);
+        const int lat = p->getLatencySamples();
+        double power[2] {};
+        KWeighting kw[2][2];
+        for (auto& q : kw)
+            for (auto& f : q)
+                f.prepare (sr);
+        int pos = 0;
+        auto play = [&] (int blocks, bool measure)
+        {
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            power[0] = power[1] = 0.0;
+            for (int k = 0; k < blocks; ++k)
+            {
+                for (int i = 0; i < block; ++i)
+                    for (int c = 0; c < 2; ++c)
+                        buf.setSample (c, i, signal.getSample (c, (pos + i) % len));
+                fakeMs += 11;
+                t += 10.7;
+                p->processBlock (buf, m);
+                v.tick (t);
+                for (int i = 0; i < block; ++i)
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const double x = kw[0][c].process (signal.getSample (c, (pos + i + 8 * len - lat) % len)), y = kw[1][c].process (buf.getSample (c, i));
+                        if (measure) { power[0] += x * x; power[1] += y * y; }
+                    }
+                pos = (pos + block) % len;
+            }
+            return 10.0 * std::log10 (power[1] / power[0]);
+        };
+        play (100, false);
+        const double before = play ((int) (8.0 * sr / block), true);          // the signal is 8 s long: one round
+        play ((int) (2.2 * sr / block), false);
+        check ("U22 the loudness well against a K-weighted measurement of input and output (dB)", v.loudness.getText().getFloatValue(), (float) before, 0.3f);
+        const int steps = p->getHistorySizeForTesting();
+        v.matchButton.onClick();
+        check1 ("U22 MATCH turns OUTPUT the other way (" + v.wells[kOutputKnob]->getText() + ") and says so", v.hintLabel.getText().contains (v.wells[kOutputKnob]->getText()) && v.wells[kOutputKnob]->getText() != "0.0 dB");
+        check ("U22 ... one undo step", (float) (p->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+        play (100, false);
+        check ("U22 ... and the output is as loud as the input (dB)", (float) play ((int) (8.0 * sr / block), true), 0.0f, 0.3f);
+        checkText ("U22 the well goes on to show the change before OUTPUT", v.loudness.getText().substring (0, 1), "+");
+        v.undoButton.onClick();
+        check ("U22 Undo: OUTPUT back", p->apvts.getRawParameterValue (pid::output)->load(), 0.0f, 0.0f);
+        // the answer stays in the hint bar for 4 s
+        v.matchButton.onClick();
+        const auto said = v.hintLabel.getText();
+        v.tick (t += 3900.0);
+        const bool there = v.hintLabel.getText() == said;
+        v.tick (t += 200.0);
+        check1 ("U22 the answer stays for 4 s, then the hints are back", there && v.hintLabel.getText() != said);
+        // more than OUTPUT can take back
+        setRaw (*p, pid::output, 0.0f);
+        for (auto [id, x] : std::initializer_list<std::pair<const String*, float>> { { &pid::width, 9.0f }, { &pid::space, 9.0f } })
+            setRaw (*p, *id, x);
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer m;
+        for (int k = 0; k < 400; ++k)
+        {
+            for (int i = 0; i < block; ++i)
+            {
+                buf.setSample (0, i, 0.1f * (float) std::sin (0.02 * (k * block + i)));
+                buf.setSample (1, i, -buf.getSample (0, i));
+            }
+            p->processBlock (buf, m);
+            v.tick (t += 10.7);
+        }
+        v.matchButton.onClick();
+        check ("U22 a sound that lies on the sides only, 18 dB louder: OUTPUT to its end", p->apvts.getRawParameterValue (pid::output)->load(), -12.0f, 0.0f);
+        check1 ("U22 ... and MATCH says that it is not enough", v.hintLabel.getText().contains (ko (u8"끝까지")));
+        p->editorBeingDeleted (e.get());
+    }
+
+    // ================================================================ U10 the host moves every parameter
+    {
+        setP (pid::width, 3.5f);
+        setP (pid::space, -4.0f);
+        setP (pid::shuffle, 300.0f);
+        setP (pid::lowMono, 5.0f);
+        setP (pid::attack, -2.5f);
+        setP (pid::length, 80.0f);
+        setP (pid::focus, 40.0f);
+        setP (pid::drive, 33.3f);
+        setP (pid::output, -4.4f);
+        setP (pid::listen, 2.0f);
+        setP (pid::bypass, 1.0f);
+        tickView (16.7);
+        String shown;
+        for (auto* w : view->wells)
+            shown << w->getText() << " | ";
+        checkText ("U10 the nine wells follow", shown, "+3.5 dB | -4.0 dB | 300 Hz | -2.5 dB | 80 ms | High 40 | 33.3 % | -4.4 dB | 200 Hz | ");
+        int bad = 0;
+        for (int k = 0; k < kNumKnobs; ++k)
+            bad += std::abs (view->knobs[k]->getPointerAngle() - (geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * param (knobSpec (k).paramID)->getValue())) > 0.002f ? 1 : 0;
+        check1 ("U10 the knobs, LOW MONO, the lever and SIDE follow", bad == 0 && view->lowMono->getIndex() == 5 && ! view->inLever->isUp() && view->sideButton.getToggleState());
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+        tickView (16.7);
+    }
+
+    // ================================================================ U11 Undo / Redo
+    say ("Undo / Redo:");
+    {
+        // (Undo leaves alone what setP, the stand-in for host automation, has moved: that is put back by hand)
+        auto undoAll = [&]
+        {
+            while (proc->canUndo())
+                proc->undo();
+            for (auto* p : proc->getParameters())
+                p->setValueNotifyingHost (p->getDefaultValue());
+        };
+        undoAll();
+        fakeMs += 10000;
+        auto& driveWell = *view->wells[kDriveKnob];
+        // Each way of changing a setting is one undo step, and Undo works the moment the edit ends (no message loop,
+        // no timer tick). Another control (DRIVE, typed) is moved first: one Undo must take back the later move only.
+        auto oneStep = [&] (const String& what, const String& id, const std::function<void()>& move)
+        {
+            fakeMs += 1000;
+            typeInto (driveWell, "70");
+            fakeMs += 1000;
+            const float before = get (id);
+            const int steps = proc->getHistorySizeForTesting();
+            move();
+            const float after = get (id);
+            check1 (what + " changes the value (" + String (before, 2) + " -> " + String (after, 2) + ")", std::abs (after - before) > 1.0e-3f);
+            check ("  ... adds one undo step", (float) (proc->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+            check1 ("  ... at once: the Undo button is lit", proc->canUndo() && view->undoButton.isEnabled());
+            view->undoButton.onClick();
+            check ("  Undo button takes back that move", get (id), before, 0.001f);
+            check ("  ... and not the move before it (DRIVE still 70 %)", get (pid::drive), 70.0f, 0.001f);
+            check1 ("  ... Redo is lit at once", view->redoButton.isEnabled());
+            view->redoButton.onClick();
+            check ("  Redo button brings it back", get (id), after, 0.001f);
+            proc->undo();
+            proc->undo();
+            check ("  second Undo: DRIVE back to 0 %", get (pid::drive), 0.0f, 0.001f);
+            fakeMs += 1000;
+        };
+        auto& wk = *view->knobs[kWidthKnob];
+        auto& lm = *view->lowMono;
+        oneStep ("WIDTH dragged", pid::width, [&] { dragRaw (wk, centreOf (wk), centreOf (wk) + Point<float> (0.0f, -40.0f)); });
+        oneStep ("LOW MONO wheel run (3 notches)", pid::lowMono, [&]
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                wheelRaw (lm, 0.5f);
+                fakeMs += 100;
+            }
+        });
+        oneStep ("SHUFFLE typed 300", pid::shuffle, [&] { typeInto (*view->wells[kShuffleKnob], "300"); });
+        setP (pid::attack, 5.0f);         // (automation: not a step of its own)
+        oneStep ("ATTACK double-clicked to its default from +5", pid::attack, [&] { doubleClickRaw (*view->knobs[kAttackKnob], centreOf (*view->knobs[kAttackKnob])); });
+        oneStep ("LOW MONO number clicked", pid::lowMono, [&] { clickRaw (lm, lm.labelCentre (2)); });
+        // B holds another WIDTH, set before the step
+        view->bButton.onClick();
+        setP (pid::width, 3.0f);
+        view->aButton.onClick();
+        oneStep ("A / B switch to B (WIDTH +3 there)", pid::width, [&] { view->bButton.onClick(); });
+
+        // two drags = two steps
+        {
+            fakeMs += 1000;
+            const float v0 = get (pid::width);
+            dragRaw (wk, centreOf (wk), centreOf (wk) + Point<float> (0.0f, -25.0f));
+            const float v1 = get (pid::width);
+            fakeMs += 1000;
+            dragRaw (wk, centreOf (wk), centreOf (wk) + Point<float> (0.0f, -25.0f));
+            check1 ("two drags move WIDTH twice (" + String (v0, 1) + " -> " + String (v1, 1) + " -> " + String (get (pid::width), 1) + ")", get (pid::width) > v1 && v1 > v0);
+            view->undoButton.onClick();
+            check ("  Undo once: after the first drag", get (pid::width), v1, 0.0f);
+            view->undoButton.onClick();
+            check ("  Undo twice: before both", get (pid::width), v0, 0.0f);
+        }
+        // a number clicked twice 399 ms apart = one step, 400 ms apart = two
+        for (uint32 gap : { 399u, 400u })
+        {
+            fakeMs += 1000;
+            typeInto (driveWell, "70");
+            fakeMs += 1000;
+            const int steps = proc->getHistorySizeForTesting();
+            clickRaw (lm, lm.labelCentre (1));
+            fakeMs += gap;
+            clickRaw (lm, lm.labelCentre (2));
+            check ("two clicks on LOW MONO " + String ((int) gap) + " ms apart: undo steps", (float) (proc->getHistorySizeForTesting() - steps), gap < 400 ? 1.0f : 2.0f, 0.0f);
+            undoAll();
+        }
+        // what the host moves belongs to no step: Undo and Redo leave it alone, reach the steps before it, and Redo stays there
+        {
+            auto ph = makeProc (block, nullptr);
+            GestureCounter widthGestures;
+            ph->apvts.getParameter (pid::width)->addListener (&widthGestures);
+            HostListener host;
+            ph->addListener (&host);
+            std::unique_ptr<AudioProcessorEditor> eh (ph->createEditorIfNeeded());
+            auto& vh = dynamic_cast<SensuAudioProcessorEditor*> (eh.get())->getView();
+            vh.useManualClockForTesting();
+            auto getH = [&] (const String& id) { auto* prm = ph->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
+            fakeMs += 1000;
+            typeInto (*vh.wells[kDriveKnob], "50");
+            fakeMs += 1000;
+            typeInto (*vh.wells[kAttackKnob], "6");
+            setRaw (*ph, pid::width, 3.0f);
+            vh.undoButton.onClick();
+            check ("two moves, then the host sets WIDTH; Undo: ATTACK back", getH (pid::attack), 0.0f, 0.001f);
+            check ("  ... WIDTH stays where the host put it", getH (pid::width), 3.0f, 0.001f);
+            setRaw (*ph, pid::width, 4.0f);
+            vh.refreshButtons();
+            check1 ("  the host goes on: Redo and Undo stay lit", vh.redoButton.isEnabled() && vh.undoButton.isEnabled());
+            vh.undoButton.onClick();
+            check ("  second Undo reaches the first move (DRIVE)", getH (pid::drive), 0.0f, 0.001f);
+            check1 ("  ... nothing left to undo", ! vh.undoButton.isEnabled());
+            setRaw (*ph, pid::width, 5.0f);
+            vh.redoButton.onClick();
+            setRaw (*ph, pid::width, 6.0f);
+            vh.redoButton.onClick();
+            check ("  Redo twice, the host moving in between: DRIVE", getH (pid::drive), 50.0f, 0.001f);
+            check ("  ... ATTACK", getH (pid::attack), 6.0f, 0.001f);
+            check ("  ... WIDTH still the host's", getH (pid::width), 6.0f, 0.001f);
+            check ("  no edit of WIDTH was sent to the host", (float) widthGestures.begun, 0.0f, 0.0f);
+            check ("  and none of this marked the saved state changed apart from its parameters", (float) host.stateChanges, 0.0f, 0.0f);
+            // a new move after an Undo: the Redo steps no longer follow
+            vh.undoButton.onClick();
+            fakeMs += 1000;
+            typeInto (*vh.wells[kOutputKnob], "2");
+            vh.refreshButtons();
+            check1 ("  Undo, then a new move: Redo is gone", ! vh.redoButton.isEnabled());
+            // the slots are saved with the project but are no parameters: the host is told
+            vh.copyButton.onClick();
+            check ("Copy to B: the host is told once that the project has changed", (float) host.stateChanges, 1.0f, 0.0f);
+            vh.bButton.onClick();
+            check ("  a switch to B with the same values: told", (float) host.stateChanges, 2.0f, 0.0f);
+            vh.bButton.onClick();
+            check ("  B clicked again: nothing changed, not told", (float) host.stateChanges, 2.0f, 0.0f);
+            vh.undoButton.onClick();
+            check ("  Undo of the switch: back on A (slot), told", (float) (ph->getActiveSlot() * 10 + host.stateChanges), 3.0f, 0.0f);
+            vh.redoButton.onClick();
+            check ("  Redo: B again (slot), told", (float) (ph->getActiveSlot() * 10 + host.stateChanges), 14.0f, 0.0f);
+            ph->editorBeingDeleted (eh.get());
+            ph->removeListener (&host);
+            ph->apvts.getParameter (pid::width)->removeListener (&widthGestures);
+        }
+        // Bypass and host automation are not undo steps
+        {
+            fakeMs += 1000;
+            const int steps = proc->getHistorySizeForTesting();
+            clickRaw (*view->inLever, view->inLever->leverCentre());
+            check1 ("the IN lever bypasses", get (pid::bypass) > 0.5f);
+            check ("  ... and is not an undo step", (float) (proc->getHistorySizeForTesting() - steps), 0.0f, 0.0f);
+            clickRaw (*view->inLever, view->inLever->leverCentre());
+            for (int k = 0; k < 300; ++k)
+            {
+                setP (pid::width, (float) (k % 7));
+                setP (pid::drive, (float) (k % 5));
+            }
+            check ("600 automation moves: no undo steps", (float) (proc->getHistorySizeForTesting() - steps), 0.0f, 0.0f);
+            setP (pid::width, 0.0f);
+            setP (pid::drive, 0.0f);
+        }
+        // a move of the same control less than 0.4 s after the last is only one step with that one if nothing came in between
+        {
+            auto p4 = makeProc (block, nullptr);
+            std::unique_ptr<AudioProcessorEditor> e4 (p4->createEditorIfNeeded());
+            auto& v4 = dynamic_cast<SensuAudioProcessorEditor*> (e4.get())->getView();
+            v4.useManualClockForTesting();
+            auto width4 = [&] { auto* prm = p4->apvts.getParameter (pid::width); return prm->convertFrom0to1 (prm->getValue()); };
+            fakeMs += 1000;
+            wheelRaw (*v4.knobs[kWidthKnob], 0.5f);             // A: WIDTH up a notch
+            const float widthA = width4();
+            fakeMs += 150;
+            v4.bButton.onClick();                                 // B (a copy of A)
+            fakeMs += 150;
+            const int steps = p4->getHistorySizeForTesting();
+            wheelRaw (*v4.knobs[kWidthKnob], 0.5f);             // B: WIDTH up again, 0.3 s after the first
+            check1 ("WIDTH moved on B 0.3 s after a move on A and the switch to B (" + String (widthA, 1) + " -> " + String (width4(), 1) + ")",
+                    width4() > widthA + 0.01f && p4->getActiveSlot() == 1);
+            check ("  ... a step of its own", (float) (p4->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+            v4.undoButton.onClick();
+            check ("  Undo: still on B (slot)", (float) p4->getActiveSlot(), 1.0f, 0.0f);
+            check ("  ... WIDTH as before the move on B", width4(), widthA, 0.001f);
+            v4.undoButton.onClick();
+            check ("  second Undo: back to A (the switch)", (float) p4->getActiveSlot(), 0.0f, 0.0f);
+            p4->editorBeingDeleted (e4.get());
+        }
+    }
+
+    // ================================================================ U12 A / B (a new instance: B used for the first time)
+    {
+        auto p3 = makeProc (block, nullptr);
+        std::unique_ptr<AudioProcessorEditor> e3 (p3->createEditorIfNeeded());
+        auto& v3 = dynamic_cast<SensuAudioProcessorEditor*> (e3.get())->getView();
+        v3.useManualClockForTesting();
+        auto get3 = [&] (const String& id) { auto* prm = p3->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
+        auto set3 = [&] (const String& id, float v) { setRaw (*p3, id, v); };
+        set3 (pid::lowMono, 4.0f);
+        set3 (pid::drive, 30.0f);
+        checkText ("U12 slot A: the copy button names B", v3.copyButton.getButtonText(), "Copy to B");
+        v3.bButton.onClick();
+        check ("U12 B the first time: a copy of A (Low Mono position)", get3 (pid::lowMono), 4.0f, 0.0f);
+        check ("U12 ... (drive)", get3 (pid::drive), 30.0f, 0.001f);
+        check1 ("U12 B lit, A not", v3.bButton.getToggleState() && ! v3.aButton.getToggleState());
+        checkText ("U12 slot B: the copy button names A", v3.copyButton.getButtonText(), "Copy to A");
+        set3 (pid::lowMono, 6.0f);
+        v3.aButton.onClick();
+        check ("U12 back to A: A's position", get3 (pid::lowMono), 4.0f, 0.0f);
+        v3.bButton.onClick();
+        check ("U12 B kept its own", get3 (pid::lowMono), 6.0f, 0.0f);
+        v3.copyButton.onClick();
+        v3.aButton.onClick();
+        check ("U12 Copy to A, then A: B's position", get3 (pid::lowMono), 6.0f, 0.0f);
+        set3 (pid::lowMono, 2.0f);
+        MemoryBlock mb;
+        p3->getStateInformation (mb);
+        auto q = makeProc (block, nullptr);
+        q->setStateInformation (mb.getData(), (int) mb.getSize());
+        auto* qt = q->apvts.getParameter (pid::lowMono);
+        check ("U12 the state: slot A as it was", qt->convertFrom0to1 (qt->getValue()), 2.0f, 0.0f);
+        q->setActiveSlot (1);
+        check ("U12 ... and slot B (its position after loading)", qt->convertFrom0to1 (qt->getValue()), 6.0f, 0.0f);
+        p3->editorBeingDeleted (e3.get());
+    }
+
+    // ================================================================ U16 closed in the middle of a drag
+    {
+        auto p2 = makeProc (block, nullptr);
+        GestureCounter g2;
+        for (auto* prm : p2->getParameters())
+            prm->addListener (&g2);
+        {
+            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorIfNeeded());
+            auto& v2 = dynamic_cast<SensuAudioProcessorEditor*> (e2.get())->getView();
+            auto& kn = *v2.lowMono;
+            kn.mouseDown (mk (kn, kn.capCentre(), kn.capCentre(), 1, false, left));
+            kn.mouseDrag (mk (kn, kn.capCentre() + Point<float> (0.0f, -40.0f), kn.capCentre(), 1, true, left));
+            auto& dk = *v2.knobs[kDriveKnob];
+            dk.mouseDown (mk (dk, centreOf (dk), centreOf (dk), 1, false, left));
+            dk.mouseDrag (mk (dk, centreOf (dk) + Point<float> (0.0f, -30.0f), centreOf (dk), 1, true, left));
+            check1 ("U16 two drags under way (" + String (g2.begun) + " gestures begun)", g2.begun == 2 && g2.ended == 0);
+            p2->editorBeingDeleted (e2.get());
+        }
+        check ("U16 the window closed in the middle: every gesture ended", (float) (g2.begun - g2.ended), 0.0f, 0.0f);
+        for (auto* prm : p2->getParameters())
+            prm->removeListener (&g2);
+    }
+
+    // ================================================================ U9 theme and scale; U15 the panel drawn only when needed
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        auto menu = view->createSettingsMenu();
+        String text;
+        for (PopupMenu::MenuItemIterator it (menu); it.next();)
+        {
+            const auto& item = it.getItem();
+            text << (item.isSectionHeader ? "#" : "") << (item.isSeparator ? String() : item.text) << "|";
+        }
+        checkText ("U9 settings menu", text, "#Theme|Sakura|Dark||#UI Scale|75 %|100 %|125 %|150 %|200 %||Sensu " JucePlugin_VersionString "|");
+        (void) snapshot (*ed);
+        const int draws0 = getFaceplateDrawCount();
+        (void) snapshot (*ed);
+        for (int k = 0; k < 30; ++k)
+            tickView (16.7);
+        (void) snapshot (*ed);
+        check ("U15 painted again, nothing changed: the panel not drawn again", (float) (getFaceplateDrawCount() - draws0), 0.0f, 0.0f);
+        auto plateLevel = [&]
+        {
+            const auto img = snapshot (*ed);
+            float s = 0.0f;
+            int n = 0;
+            for (int y = 336; y <= 340; ++y)
+                for (int x = 60; x <= 68; ++x, ++n)
+                    s += img.getPixelAt (x, y).getPerceivedBrightness();
+            return s / (float) n;
+        };
+        const float sakura = plateLevel();
+        view->settingsMenuChosen (2);
+        check1 ("U9 Dark chosen", currentTheme() == ThemeId::Dark);
+        const float dark = plateLevel();
+        check1 ("U15 a new theme: the panel drawn once more (" + String (getFaceplateDrawCount() - draws0) + ")", getFaceplateDrawCount() - draws0 == 1);
+        check1 ("U9 panel brightness: Sakura " + String (sakura, 3) + " > 0.7, Dark " + String (dark, 3) + " < 0.2", sakura > 0.7f && dark < 0.2f);
+        view->settingsMenuChosen (13);    // 150 %
+        check ("U9 150 % chosen: window width", (float) ed->getWidth(), 1800.0f, 0.0f);
+        (void) snapshot (*ed);
+        check1 ("U15 a new scale: the panel drawn once more", getFaceplateDrawCount() - draws0 == 2);
+        // saved: another editor opens the same way
+        {
+            std::unique_ptr<AudioProcessorEditor> e2 (proc->createEditor());
+            check1 ("U9 a new window opens Dark at 150 % (" + String (e2->getWidth()) + " x " + String (e2->getHeight()) + ")",
+                    currentTheme() == ThemeId::Dark && e2->getWidth() == 1800);
+            proc->editorBeingDeleted (e2.get());
+        }
+        check1 ("U9 the settings went to the test file", testSettings.existsAsFile());
+        check1 ("U9 the real settings file untouched", realSettings.existsAsFile() == realExisted
+                    && (! realExisted || realSettings.getLastModificationTime() == realTime));
+        // another copy of the plug-in (its own memory) saved Sakura at 100 %: one sync picks it up
+        {
+            PropertiesFile::Options o;
+            o.storageFormat = PropertiesFile::storeAsXML;
+            PropertiesFile other (testSettings, o);
+            other.setValue ("theme", "Sakura");
+            other.setValue ("scale", 1.0);
+            other.saveIfNeeded();
+            testSettings.setLastModificationTime (Time::getCurrentTime() + RelativeTime::seconds (5.0));
+            theme.syncWithFile();
+            check1 ("U9 a theme saved by another copy: picked up by one sync", currentTheme() == ThemeId::Sakura && std::abs (theme.getScale() - 1.0f) < 1.0e-4f);
+            check ("U9 ... and the window follows its scale", (float) ed->getWidth(), 1200.0f, 0.0f);
+        }
+        // a damaged settings file: Sakura
+        {
+            const File damaged = testRoot.getChildFile ("Damaged.settings");
+            damaged.replaceWithText ("<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"theme\" val=\"Purple");
+            ThemeManager::setSettingsFileForTesting (damaged);
+            check1 ("U9 a damaged settings file: Sakura", ThemeManager::loadSaved() == ThemeId::Sakura);
+            ThemeManager::setSettingsFileForTesting (testSettings);
+        }
+    }
+
+    // ================================================================ U18 no product or company name anywhere
+    {
+        int hits = 0;
+        for (const auto& t : engraveLog())
+            hits += brandHits (t.text);
+        for (const auto& t : allHints (false))
+            hits += brandHits (t);
+        for (auto* p : proc->getParameters())
+        {
+            hits += brandHits (p->getName (100));
+            for (int i = 0; i < p->getNumSteps() && i < 64; ++i)
+                hits += brandHits (p->getText ((float) i / (float) jmax (1, p->getNumSteps() - 1), 100));
+        }
+        auto menu = view->createSettingsMenu();
+        for (PopupMenu::MenuItemIterator it (menu); it.next();)
+            hits += brandHits (it.getItem().text);
+        check ("U18 names of products or companies in the lettering, hints, parameters, menu", (float) hits, 0.0f, 0.0f);
+    }
+
+    // ================================================================ U14 again after all that, and the gestures balance
+    {
+        for (int k = 0; k < 300; ++k)      // 5 s: everything has come to rest
+            tickView (16.7);
+        const int before = getRedrawCount();
+        for (int k = 0; k < 100; ++k)
+            tickView (16.7);
+        check ("U14 at rest again: redraws in 100 ticks", (float) (getRedrawCount() - before), 0.0f, 0.0f);
+        check ("U10 every gesture begun was ended (" + String (gestures.begun) + " begun)", (float) (gestures.begun - gestures.ended), 0.0f, 0.0f);
+    }
+
+    // ================================================================ U19 pictures
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+        setP (pid::width, 4.0f);
+        setP (pid::space, 3.0f);
+        setP (pid::lowMono, 2.0f);
+        setP (pid::attack, 6.0f);
+        setP (pid::drive, 25.0f);
+        auto shoot = [&] (const String& suffix)
+        {
+            runAudio (2.6);
+            for (int k = 0; k < 200 && std::abs (view->attackRing.getShownDb()) < 4.0f; ++k)     // a moment with the ring out
+                runAudio (0.011);
+            const File f = File::getCurrentWorkingDirectory().getChildFile (prefix + "_" + suffix + ".png");
+            check1 ("U19 picture " + f.getFileName() + " written", savePng (snapshot (*ed), f));
+        };
+        theme.setTheme (ThemeId::Sakura);
+        theme.setScale (1.0f);
+        shoot ("sakura");
+        theme.setTheme (ThemeId::Dark);
+        shoot ("dark");
+        theme.setTheme (ThemeId::Sakura);
+        theme.setScale (0.75f);
+        shoot ("75");
+        theme.setScale (2.0f);
+        shoot ("200");
+        theme.setScale (1.0f);
+    }
+
+    for (auto* p : proc->getParameters())
+        p->removeListener (&gestures);
+    proc->editorBeingDeleted (edOwner.get());
+    edOwner.reset();
+    // the settings the tests saved go with them
+    ThemeManager::setSettingsFileForTesting ({});
+    check1 ("the temp folder of the tests is gone", testRoot.getFileName().startsWith ("SensuUiShot_") && testRoot.deleteRecursively() && ! testRoot.exists());
+    say (fails == 0 ? "UI TESTS: ALL PASS" : "UI TESTS: " + String (fails) + " FAILED");
+    return fails == 0 ? 0 : 1;
+}

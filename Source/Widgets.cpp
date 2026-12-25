@@ -1,0 +1,798 @@
+#include "Widgets.h"
+
+namespace sensu
+{
+
+namespace
+{
+    int redraws = 0;
+
+    float plainValue (juce::RangedAudioParameter* p) { return p->convertFrom0to1 (p->getValue()); }
+
+    juce::Path makeGear (float cx, float cy, float outerR)
+    {
+        juce::Path gear;
+        const int teeth = 8;
+        const float innerR = outerR * 0.74f, holeR = outerR * 0.36f;
+        const float step = juce::MathConstants<float>::twoPi / (float) teeth;
+        for (int k = 0; k < teeth; ++k)
+        {
+            const float a = (float) k * step;
+            const auto p0 = polar ({ cx, cy }, innerR, a - step * 0.30f);
+            if (k == 0) gear.startNewSubPath (p0);
+            else        gear.lineTo (p0);
+            gear.lineTo (polar ({ cx, cy }, outerR, a - step * 0.17f));
+            gear.lineTo (polar ({ cx, cy }, outerR, a + step * 0.17f));
+            gear.lineTo (polar ({ cx, cy }, innerR, a + step * 0.30f));
+        }
+        gear.closeSubPath();
+        gear.addEllipse (cx - holeR, cy - holeR, holeR * 2.0f, holeR * 2.0f);
+        gear.setUsingNonZeroWinding (false);
+        return gear;
+    }
+
+    juce::Rectangle<float> circle (juce::Point<float> c, float r) { return juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (c); }
+
+    /** A share of the way to a value, for a time constant. */
+    float towards (float from, float to, float dt, float tau) { return from + (1.0f - std::exp (-dt / tau)) * (to - from); }
+}
+
+void redraw (juce::Component& c)
+{
+    ++redraws;
+    c.repaint();
+}
+
+int getRedrawCount() noexcept { return redraws; }
+
+//==============================================================================
+SteppedKnob::SteppedKnob (juce::AudioProcessorValueTreeState& state)
+    : param (state.getParameter (pid::lowMono)), attachment (*param, [this] (float v) { shown (v); }, nullptr)
+{
+    jassert (param != nullptr);
+    index = juce::jlimit (0, kNumLowMono - 1, juce::roundToInt (plainValue (param)));
+    shownDeg = lowMonoAngleDeg (index);
+    attachment.sendInitialUpdate();
+}
+
+SteppedKnob::~SteppedKnob()
+{
+    if (gestureOpen)       // closed in the middle of a drag: the host must not be left with an open gesture
+        attachment.endGesture();
+}
+
+juce::Rectangle<int> SteppedKnob::panelBounds()
+{
+    auto r = circle (lowMonoCentre(), geo::kDotR + 6.0f);
+    for (int k = 0; k < 3; ++k)
+        r = r.getUnion (lowMonoLabelBox (k).expanded (3.0f));
+    return r.expanded (2.0f).getSmallestIntegerContainer();
+}
+
+juce::Point<float> SteppedKnob::capCentre() const { return lowMonoCentre() - getPosition().toFloat(); }
+
+juce::Point<float> SteppedKnob::labelCentre (int k) const { return lowMonoLabelBox (k).getCentre() - getPosition().toFloat(); }
+
+juce::Point<float> SteppedKnob::dotCentre (int i) const
+{
+    return polar (lowMonoCentre(), geo::kDotR, rad (lowMonoAngleDeg (i))) - getPosition().toFloat();
+}
+
+SteppedKnob::Hit SteppedKnob::hitAt (juce::Point<float> local, int& which) const
+{
+    const auto p = local + getPosition().toFloat();
+    if (p.y >= wellBox (lowMonoCentre(), false).getY())
+        return Hit::none;                             // the value well's
+    for (int k = 0; k < 3; ++k)
+        if (lowMonoLabelBox (k).expanded (3.0f).contains (p))
+        {
+            which = kLowMonoLabelAt[k];
+            return Hit::label;
+        }
+    for (int i = 0; i < kNumLowMono; ++i)
+        if (local.getDistanceFrom (dotCentre (i)) <= 6.0f)
+        {
+            which = i;
+            return Hit::dot;
+        }
+    if (p.getDistanceFrom (lowMonoCentre()) <= geo::kSmallR + 4.0f)
+    {
+        which = -1;
+        return Hit::cap;
+    }
+    return Hit::none;
+}
+
+bool SteppedKnob::hitTest (int x, int y)
+{
+    int which = 0;
+    return hitAt ({ (float) x + 0.5f, (float) y + 0.5f }, which) != Hit::none;
+}
+
+void SteppedKnob::shown (float value)
+{
+    const int i = juce::jlimit (0, kNumLowMono - 1, juce::roundToInt (value));
+    if (i == index)
+        return;
+    index = i;
+    const float to = lowMonoAngleDeg (index);
+    if (animate)
+        speedDegPerS = std::abs (to - shownDeg) / 0.060f;       // there in 60 ms
+    else
+        shownDeg = to;
+    redraw (*this);
+}
+
+void SteppedKnob::tick (float dt)
+{
+    const float to = lowMonoAngleDeg (index);
+    if (shownDeg == to)
+        return;
+    const float step = juce::jmax (0.5f, speedDegPerS * dt);
+    shownDeg = shownDeg < to ? juce::jmin (to, shownDeg + step) : juce::jmax (to, shownDeg - step);
+    redraw (*this);
+}
+
+void SteppedKnob::setAnimationForTesting (bool shouldAnimate)
+{
+    animate = shouldAnimate;
+    if (! animate)
+    {
+        shownDeg = lowMonoAngleDeg (index);
+        repaint();
+    }
+}
+
+void SteppedKnob::setIndexAsCompleteGesture (int i)
+{
+    attachment.setValueAsCompleteGesture ((float) juce::jlimit (0, kNumLowMono - 1, i));
+}
+
+void SteppedKnob::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    for (int i = 0; i < kNumLowMono; ++i)
+    {
+        const auto d = dotCentre (i);
+        if (i == index)
+        {
+            g.setColour (p.lampOn.withAlpha (0.35f));
+            g.fillEllipse (d.x - 5.5f, d.y - 5.5f, 11.0f, 11.0f);
+            g.setColour (p.lampOn);
+            g.fillEllipse (d.x - 3.0f, d.y - 3.0f, 6.0f, 6.0f);
+        }
+        else
+        {
+            g.setColour (p.inkDim.withAlpha (0.55f));
+            g.fillEllipse (d.x - 2.0f, d.y - 2.0f, 4.0f, 4.0f);
+        }
+    }
+    drawCap (g, p, capCentre(), geo::kSmallR, rad (shownDeg));
+}
+
+// (the value changes on mouse-up or while dragging, not on mouse-down)
+void SteppedKnob::mouseDown (const juce::MouseEvent&)
+{
+    downIndex = index;
+    moved = false;
+    wheelSum = 0.0f;
+    wheelUnits = 0;
+}
+
+void SteppedKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    const auto d = e.position - e.mouseDownPosition;
+    if (d.getDistanceFromOrigin() >= 4.0f)
+        moved = true;
+    const float travel = -d.y + d.x;       // up and right = more
+    const int steps = (int) (travel / kPixelsPerStep);       // towards zero
+    const int wanted = juce::jlimit (0, kNumLowMono - 1, downIndex + steps);
+    if (wanted != index)
+    {
+        if (! gestureOpen)
+        {
+            attachment.beginGesture();
+            gestureOpen = true;
+        }
+        attachment.setValueAsPartOfGesture ((float) wanted);
+    }
+}
+
+void SteppedKnob::mouseUp (const juce::MouseEvent& e)
+{
+    if (gestureOpen)
+    {
+        attachment.endGesture();
+        gestureOpen = false;
+        if (onEdited) onEdited();
+        return;
+    }
+    if (moved)
+        return;
+    int which = 0;
+    switch (hitAt (e.position, which))
+    {
+        case Hit::label:
+        case Hit::dot:
+            setIndexAsCompleteGesture (which);
+            break;
+        case Hit::cap:
+        case Hit::none:
+            return;
+    }
+    if (onEdited) onEdited();
+}
+
+void SteppedKnob::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    int which = 0;
+    if (hitAt (e.position, which) != Hit::cap)
+        return;      // a number or a dot double-clicked is still that number
+    setIndexAsCompleteGesture (0);
+    if (onEdited) onEdited();
+}
+
+void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (w.deltaY == 0.0f)
+        return;
+    const float delta = w.isReversed ? -w.deltaY : w.deltaY;
+    int direction = 0;
+    if (! w.isSmooth)
+    {
+       #if JUCE_WINDOWS
+        // JUCE hands on every wheel message as 0.5 * its WHEEL_DELTA units / 256. A notch is one message of 120 (or
+        // more) and moves one position; a precision touchpad or a fine wheel sends many small ones, which add up
+        const int units = juce::roundToInt (delta * 512.0f);
+        const auto now = e.eventTime.toMilliseconds();
+        if (std::abs (units) >= 120)
+        {
+            direction = units > 0 ? 1 : -1;
+            wheelUnits = 0;
+        }
+        else
+        {
+            if ((wheelUnits != 0 && (wheelUnits > 0) != (units > 0)) || now - lastWheelMs > 1000)
+                wheelUnits = 0;                 // turned back, or a new scroll
+            wheelUnits += units;
+            if (std::abs (wheelUnits) >= 120)
+            {
+                direction = wheelUnits > 0 ? 1 : -1;
+                wheelUnits -= direction * 120;
+            }
+        }
+        lastWheelMs = now;
+       #else
+        juce::ignoreUnused (e);
+        direction = delta > 0.0f ? 1 : -1;      // a wheel: every notch is a position
+       #endif
+    }
+    else
+    {
+        // a trackpad: its small steps add up, a position for every quarter; turning back starts again
+        if (wheelSum != 0.0f && (wheelSum > 0.0f) != (delta > 0.0f))
+            wheelSum = 0.0f;
+        wheelSum += delta;
+        if (std::abs (wheelSum) >= kSmoothWheelStep)
+        {
+            direction = wheelSum > 0.0f ? 1 : -1;
+            wheelSum -= (float) direction * kSmoothWheelStep;
+        }
+    }
+    if (direction == 0)
+        return;
+    const int wanted = juce::jlimit (0, kNumLowMono - 1, index + direction);
+    if (wanted == index)
+        return;
+    setIndexAsCompleteGesture (wanted);
+    if (onEdited) onEdited();
+}
+
+//==============================================================================
+Knob::Knob (juce::AudioProcessorValueTreeState& state, int knob)
+    : param (state.getParameter (knobSpec (knob).paramID)), radius (knobSpec (knob).radius())
+{
+    jassert (param != nullptr);
+    setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    setRotaryParameters (geo::kRotaryStart, geo::kRotaryEnd, true);
+    getProperties().set ("capRadius", radius);
+    attachment = std::make_unique<juce::SliderParameterAttachment> (*param, *this, nullptr);
+    setDoubleClickReturnValue (true, param->convertFrom0to1 (param->getDefaultValue()));
+    setPopupMenuEnabled (false);
+    setVelocityModeParameters (1.0, 1, 0.0, false);      // (its Ctrl + drag hardly moves: see mouseDrag)
+    onDragStart = [this] { dragging = true; };
+    onDragEnd = [this] { dragging = false; };
+}
+
+Knob::~Knob()
+{
+    onDragStart = nullptr;
+    onDragEnd = nullptr;
+    if (dragging)       // closed in the middle of a drag: the host must not be left with an open gesture
+        param->endChangeGesture();
+}
+
+juce::Rectangle<int> Knob::panelBounds (int knob)
+{
+    return circle (knobSpec (knob).centre, knobSpec (knob).radius() + 6.0f).getSmallestIntegerContainer();
+}
+
+bool Knob::hitTest (int x, int y)
+{
+    return getLocalBounds().toFloat().getCentre().getDistanceFrom ({ (float) x + 0.5f, (float) y + 0.5f }) <= radius + 4.0f;
+}
+
+void Knob::mouseDown (const juce::MouseEvent& e)
+{
+    downPos = lastPos = fedPos = e.position;
+    downProportion = valueToProportionOfLength (getValue());
+    juce::Slider::mouseDown (e);
+}
+
+// juce::Slider works the value out from the distance to where the mouse went down. It is handed a position that
+// follows the mouse, by a tenth of each movement while Ctrl (Cmd on a Mac) is down: pressing the key or letting it go
+// in the middle of a drag changes the speed from there on, and the knob never jumps. What a drag went past the end stop
+// is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
+void Knob::mouseDrag (const juce::MouseEvent& e)
+{
+    if (e.mods.isCommandDown())
+    {
+        const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
+        fedPos.y += (float) (moved - juce::jlimit (-downProportion * range, (1.0 - downProportion) * range, moved));
+    }
+    fedPos += (e.position - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
+    lastPos = e.position;
+    juce::Slider::mouseDrag (e.withNewPosition (fedPos));
+}
+
+void Knob::mouseUp (const juce::MouseEvent& e)
+{
+    juce::Slider::mouseUp (e);
+    if (onEdited) onEdited();
+}
+
+void Knob::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    juce::Slider::mouseDoubleClick (e);
+    if (onEdited) onEdited();
+}
+
+void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    juce::Slider::mouseWheelMove (e, w);
+    if (onEdited) onEdited();
+}
+
+float Knob::getPointerAngle()
+{
+    return geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * (float) valueToProportionOfLength (getValue());
+}
+
+//==============================================================================
+ValueWell::ValueWell (juce::AudioProcessorValueTreeState& state, const juce::String& paramID)
+    : param (state.getParameter (paramID)),
+      attachment (*param, [this] (float) { refresh(); }, nullptr)
+{
+    setJustificationType (juce::Justification::centred);
+    setFont (uiFont (16.0f, true));
+    setMinimumHorizontalScale (1.0f);       // not squeezed sideways
+    setBorderSize ({ 0, 4, 0, 4 });
+    setEditable (false, true, false);
+    setWantsKeyboardFocus (false);          // (setEditable switched it on; while a value is typed the text box has it)
+    onTextChange = [this]
+    {
+        // text with no value in it (an emptied well, a slip of the keyboard) changes nothing
+        const auto v = plainValueForText (param->paramID, getText());
+        if (! v.has_value())
+        {
+            refresh();
+            return;
+        }
+        attachment.setValueAsCompleteGesture (*v);     // one gesture: begin, the value, end
+        refresh();
+        if (onEdited) onEdited();
+    };
+    applyThemeColours();
+    attachment.sendInitialUpdate();
+}
+
+void ValueWell::refresh()
+{
+    stale = isBeingEdited();
+    if (stale)
+        return;
+    setText (textForValue (param->paramID, plainValue (param)), juce::dontSendNotification);
+}
+
+void ValueWell::applyThemeColours()
+{
+    const auto& p = pal();
+    setColour (juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+    setColour (juce::Label::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::Label::textColourId, p.wellText);
+    setColour (juce::TextEditor::outlineColourId, p.wellLine);
+    repaint();
+}
+
+void ValueWell::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (p.wellBg);
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (p.wellLine);
+    g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+    if (! isBeingEdited())
+    {
+        g.setFont (uiFont (16.0f, true));
+        g.setColour (p.wellText);
+        g.drawText (getText(), r.reduced (2.0f, 0.0f), juce::Justification::centred, false);
+    }
+}
+
+void ReadingWell::setText (const juce::String& t)
+{
+    if (t == text)
+        return;
+    text = t;
+    redraw (*this);
+}
+
+void ReadingWell::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (p.wellBg.withMultipliedAlpha (0.55f));
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (p.wellLine);
+    g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+    g.setFont (uiFont (16.0f, true));
+    g.setColour (p.wellText);
+    g.drawText (text, r.reduced (2.0f, 0.0f), juce::Justification::centred, false);
+}
+
+//==============================================================================
+Lever::Lever (juce::AudioProcessorValueTreeState& state)
+    : param (state.getParameter (pid::bypass)),
+      attachment (*param, [this] (float v)
+                  {
+                      if (const bool u = v < 0.5f; u != up)
+                      {
+                          up = u;
+                          redraw (*this);
+                      }
+                  }, nullptr)
+{
+    jassert (param != nullptr);
+    attachment.sendInitialUpdate();
+}
+
+juce::Rectangle<int> Lever::panelBounds()
+{
+    const auto c = inLeverCentre();
+    const float glow = geo::kLampR * 2.3f + 1.0f;
+    return juce::Rectangle<float> (c.x - 14.0f, c.y - 28.0f, 28.0f, 56.0f)
+               .getUnion (circle ({ geo::kInLampX, c.y }, glow)).getSmallestIntegerContainer();
+}
+
+juce::Point<float> Lever::leverCentre() const { return inLeverCentre() - getPosition().toFloat(); }
+
+void Lever::mouseUp (const juce::MouseEvent& e)
+{
+    if (! getLocalBounds().toFloat().contains (e.position))
+        return;
+    attachment.setValueAsCompleteGesture (up ? 1.0f : 0.0f);
+    if (onEdited) onEdited();
+}
+
+void Lever::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const auto c = leverCentre();
+    drawLever (g, p, c, up);
+    drawLamp (g, p, { c.x + geo::kInLampX - geo::kInX, c.y }, geo::kLampR, up ? 1.0f : 0.0f, p.lampOn);
+}
+
+//==============================================================================
+void Lamp::tick (float dt)
+{
+    if (brightness == target)
+        return;
+    float b = towards (brightness, target, dt, target > brightness ? 0.030f : 0.400f);
+    if (std::abs (target - b) < 0.004f)
+        b = target;
+    if (b != brightness)
+    {
+        brightness = b;
+        redraw (*this);
+    }
+}
+
+bool Lamp::hitTest (int x, int y)
+{
+    return getLocalBounds().toFloat().getCentre().getDistanceFrom ({ (float) x + 0.5f, (float) y + 0.5f }) <= getLensRadius();
+}
+
+void Lamp::paint (juce::Graphics& g)
+{
+    drawLamp (g, pal(), getLocalBounds().toFloat().getCentre(), radius, brightness, pal().lampRedOn);
+}
+
+//==============================================================================
+juce::Rectangle<int> AttackRing::panelBounds()
+{
+    return circle (knobSpec (kAttackKnob).centre, geo::kRingR + geo::kRingW).getSmallestIntegerContainer();
+}
+
+void AttackRing::setReading (float db) noexcept
+{
+    if (std::abs (db) >= std::abs (shown))
+        shown = db;
+}
+
+void AttackRing::tick (float dt)
+{
+    if (std::abs (shown - drawn) > 0.02f || (shown == 0.0f && drawn != 0.0f))
+    {
+        drawn = shown;
+        redraw (*this);
+    }
+    shown = towards (shown, 0.0f, dt, 0.12f);
+    if (std::abs (shown) < 0.05f)
+        shown = 0.0f;
+}
+
+void AttackRing::paint (juce::Graphics& g)
+{
+    if (drawn == 0.0f)
+        return;
+    const auto& p = pal();
+    const auto c = knobSpec (kAttackKnob).centre - getPosition().toFloat();
+    const float a = knobAngle (kAttackKnob, juce::jlimit ((float) kAttackMinDb, (float) kAttackMaxDb, drawn));
+    juce::Path arc;
+    arc.addCentredArc (c.x, c.y, geo::kRingR, geo::kRingR, 0.0f, 0.0f, a, true);
+    const juce::PathStrokeType stroke (geo::kRingW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    g.setColour (p.ringOn.withAlpha (0.30f));
+    g.strokePath (arc, juce::PathStrokeType (geo::kRingW + 3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (p.ringOn);
+    g.strokePath (arc, stroke);
+}
+
+//==============================================================================
+void ScopeReading::read (const Engine& e, bool bypassed)
+{
+    const auto written = e.scopeWritten.load();
+    points.clear();
+    points.reserve ((size_t) kPoints);
+    mid[0] = mid[1] = side[0] = side[1] = cross = left = right = 0.0;
+    auto at = [&e] (int k, juce::uint32 i) { return (double) e.scope[k][i & (juce::uint32) (kScopeLength - 1)].load (std::memory_order_relaxed); };
+    for (int i = 0; i < kPowerSamples; ++i)
+    {
+        const auto n = written - 1 - (juce::uint32) i;
+        const double l = at (bypassed ? 0 : 2, n), r = at (bypassed ? 1 : 3, n);
+        cross += l * r;
+        left += l * l;
+        right += r * r;
+        if (i < kPoints)
+            points.push_back ({ (float) (0.5 * (r - l)), (float) (0.5 * (l + r)) });
+    }
+    const auto hops = e.hopsWritten.load();
+    for (juce::uint32 i = 1; i <= (juce::uint32) kWidthHops && i <= hops; ++i)
+        for (int k = 0; k < 2; ++k)
+        {
+            const int q = bypassed ? 0 : k;
+            mid[k] += (double) e.power[q][0][(hops - i) % (juce::uint32) kHops].load (std::memory_order_relaxed);
+            side[k] += (double) e.power[q][1][(hops - i) % (juce::uint32) kHops].load (std::memory_order_relaxed);
+        }
+}
+
+//==============================================================================
+namespace
+{
+    constexpr double kSilence = 1.0e-10;              // mean power (-100 dBFS)
+    constexpr float kClosed = 1.6f;                   // degrees: a closed fan still has some thickness
+
+    float openingDeg (double mid, double side)
+    {
+        return (float) (std::atan2 (std::sqrt (side), std::sqrt (mid)) * 180.0 / kPi);
+    }
+}
+
+void FanDisplay::changed()
+{
+    dirty = false;
+    redraw (*this);
+}
+
+void FanDisplay::setReading (const ScopeReading& r)
+{
+    if ((r.left + r.right) / ScopeReading::kPowerSamples < 2.0 * kSilence)
+    {
+        setSilent();
+        return;
+    }
+    silent = false;
+    for (int k = 0; k < 2; ++k)
+    {
+        wantedDeg[k] = openingDeg (r.mid[k], r.side[k]);
+        if (! known)
+            shownDeg[k] = 0.0f;               // it opens
+    }
+    known = true;
+
+    // the dots: the loudest of the last moments reaches the rim; quieter ones are drawn nearer to it than they are
+    float top = 0.0f;
+    for (const auto& q : r.points)
+        top = juce::jmax (top, q.x * q.x + q.y * q.y);
+    top = std::sqrt (top);
+    peak = juce::jmax (top, peak * 0.985f, 3.0e-4f);
+    dots.clear();
+    for (auto q : r.points)
+    {
+        if (q.y < 0.0f)
+            q = -q;                                   // half a circle is enough: the other half says the same
+        const float d = std::sqrt (q.x * q.x + q.y * q.y) / peak;
+        if (d < 1.0e-3f)
+            continue;
+        const float scale = geo::kFanR * std::pow (d, -0.45f) / peak;
+        dots.push_back ({ q.x * scale, -q.y * scale });
+    }
+    fade = 1.0f;
+    dirty = true;
+}
+
+void FanDisplay::setSilent() { silent = true; }
+
+void FanDisplay::setBypassed (bool b)
+{
+    if (b != bypassed)
+    {
+        bypassed = b;
+        dirty = true;
+    }
+}
+
+void FanDisplay::tick (float dt)
+{
+    if (silent && known)
+    {
+        fade = juce::jmax (0.0f, fade - dt / 0.6f);
+        if (fade <= 0.0f)
+        {
+            known = false;
+            dots.clear();
+        }
+        dirty = true;
+    }
+    for (int k = 0; k < 2; ++k)
+        if (known && std::abs (shownDeg[k] - wantedDeg[k]) > 0.01f)
+        {
+            shownDeg[k] = towards (shownDeg[k], wantedDeg[k], dt, 0.12f);
+            dirty = true;
+        }
+    if (dirty)
+        changed();
+}
+
+juce::String FanDisplay::widthText (bool after) const
+{
+    if (! known)
+        return {};
+    // the whole opening
+    return (after ? "OUT " : "IN ") + juce::String (juce::roundToInt (2.0f * shownDeg[after ? 1 : 0])) + juce::String::fromUTF8 (u8"\u00B0");
+}
+
+void FanDisplay::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const auto off = -getPosition().toFloat();
+    const auto c = fanPivot() + off;
+    const juce::Graphics::ScopedSaveState save (g);
+    g.reduceClipRegion (getLocalBounds());
+
+    // closed at rest; it folds up while the dots fade
+    const float open = known ? shownDeg[1] * (silent ? fade * fade : 1.0f) : 0.0f;
+    const float half = rad (juce::jmax (kClosed, open));
+    drawFanLeaf (g, p, c, geo::kFanInner, geo::kFanR, half);
+
+    if (known)
+    {
+        // the dots, the newest strongest
+        const int groups = 4, n = (int) dots.size();
+        for (int k = groups - 1; k >= 0; --k)
+        {
+            juce::RectangleList<float> list;
+            const int from = n * k / groups, to = n * (k + 1) / groups;
+            list.ensureStorageAllocated (to - from);
+            for (int i = from; i < to; ++i)
+                list.addWithoutMerging ({ c.x + dots[(size_t) i].x - 0.8f, c.y + dots[(size_t) i].y - 0.8f, 1.6f, 1.6f });
+            g.setColour (p.dots.withMultipliedAlpha (fade * (0.85f - 0.18f * (float) k)));
+            g.fillRectList (list);
+        }
+    }
+    drawFanSticks (g, p, c, geo::kFanInner, geo::kFanR, half);
+
+    if (known && ! bypassed)
+        for (float side : { -1.0f, 1.0f })            // where the fan would be without Sensu
+        {
+            const float a = side * rad (juce::jmax (kClosed, shownDeg[0]));
+            const auto tip = polar (c, geo::kFanR + 1.0f, a), l = polar (c, geo::kFanR + 9.0f, a - 0.028f), r = polar (c, geo::kFanR + 9.0f, a + 0.028f);
+            juce::Path mark;
+            mark.addTriangle (tip.x, tip.y, l.x, l.y, r.x, r.y);
+            g.setColour (p.glassText.withMultipliedAlpha (fade));
+            g.fillPath (mark);
+            const auto a0 = polar (c, geo::kFanInner, a), a1 = polar (c, geo::kFanR, a);
+            const float dash[2] = { 4.0f, 4.0f };
+            g.drawDashedLine ({ a0, a1 }, dash, 2, 1.0f);
+        }
+
+    if (known)
+    {
+        g.setFont (uiFont (15.0f, true));
+        g.setColour (p.glassText.withMultipliedAlpha (fade));
+        if (! bypassed)
+            g.drawText (widthText (false), fanTextBox (false) + off, juce::Justification::centredLeft, false);
+        g.drawText (bypassed ? widthText (true).replace ("OUT", "IN") : widthText (true), fanTextBox (true) + off, juce::Justification::centredRight, false);
+    }
+}
+
+//==============================================================================
+juce::Rectangle<int> CorrelationBar::panelBounds() { return correlationBar().expanded (4.0f, 7.0f).getSmallestIntegerContainer(); }
+
+void CorrelationBar::setReading (const ScopeReading& r)
+{
+    if ((r.left + r.right) / ScopeReading::kPowerSamples < 2.0 * kSilence)
+    {
+        silent = true;
+        return;
+    }
+    const double share = silent && fade <= 0.0f ? 1.0 : 0.08;
+    silent = false;
+    cross += share * (r.cross - cross);
+    left += share * (r.left - left);
+    right += share * (r.right - right);
+    const double d = std::sqrt (left * right);
+    wanted = d > 0.0 ? (float) juce::jlimit (-1.0, 1.0, cross / d) : 0.0f;
+    if (fade <= 0.0f)
+        shown = wanted;
+}
+
+void CorrelationBar::tick (float dt)
+{
+    const float f = silent ? juce::jmax (0.0f, fade - dt / 0.6f) : 1.0f;
+    const float s = std::abs (shown - wanted) > 0.001f ? towards (shown, wanted, dt, 0.10f) : wanted;
+    if (f != fade || s != shown)
+    {
+        fade = f;
+        shown = s;
+        redraw (*this);
+    }
+}
+
+void CorrelationBar::paint (juce::Graphics& g)
+{
+    if (fade <= 0.0f)
+        return;
+    const auto& p = pal();
+    const auto bar = correlationBar() - getPosition().toFloat();
+    const float x = bar.getCentreX() + 0.5f * (bar.getWidth() - 6.0f) * shown;
+    const juce::Rectangle<float> mark (x - 3.5f, bar.getCentreY() - 8.0f, 7.0f, 16.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.25f * fade));
+    g.fillRoundedRectangle (mark.translated (0.0f, 1.0f), 2.5f);
+    g.setColour ((shown < 0.0f ? p.lampRedOn : p.lampOn).withMultipliedAlpha (fade));
+    g.fillRoundedRectangle (mark, 2.5f);
+    g.setColour (p.bezel.withMultipliedAlpha (0.7f * fade));
+    g.drawRoundedRectangle (mark, 2.5f, 0.9f);
+}
+
+//==============================================================================
+void GearButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    getLookAndFeel().drawButtonBackground (g, *this, findColour (juce::TextButton::buttonColourId), over, down);
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (pal().wellText.withAlpha (over || down ? 1.0f : 0.8f));
+    g.fillPath (makeGear (r.getCentreX(), r.getCentreY(), juce::jmin (r.getWidth(), r.getHeight()) * 0.31f));
+}
+
+} // namespace sensu

@@ -1,0 +1,435 @@
+#include "PluginEditor.h"
+
+using namespace sensu;
+
+namespace
+{
+    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10, kMenuVersion = 99;
+    constexpr double kOverHoldMs = 1500.0;        // OVER stays lit this long after the output reached 0 dBFS
+    constexpr double kStaleMs = 250.0;            // no new audio for this long: the displays go to rest
+    constexpr double kSayMs = 4000.0;             // how long the answer to a click stays in the hint bar
+
+    /** 2 -> "2", 0.05 -> "0.05", 1.5 -> "1.5" */
+    juce::String num (double v)
+    {
+        const double r = std::round (v);
+        if (std::abs (v - r) < 1.0e-9)
+            return juce::String ((int) r);
+        auto s = juce::String (v, 2);
+        while (s.endsWithChar ('0'))
+            s = s.dropLastCharacters (1);
+        return s;
+    }
+
+    juce::String signedNum (double v) { return (v > 0.0 ? "+" : "") + num (v); }
+
+    juce::Rectangle<int> box (juce::Rectangle<float> r) { return r.toNearestInt(); }
+}
+
+//==============================================================================
+MainView::MainView (SensuAudioProcessor& p) : proc (p)
+{
+    addAndMakeVisible (attackRing);
+    for (int k = 0; k < kNumKnobs; ++k)
+        addAndMakeVisible (knobs.add (new Knob (p.apvts, k)));
+    lowMono = std::make_unique<SteppedKnob> (p.apvts);
+    for (int k = 0; k < kNumKnobs; ++k)
+        addAndMakeVisible (wells.add (new ValueWell (p.apvts, knobSpec (k).paramID)));
+    addAndMakeVisible (wells.add (new ValueWell (p.apvts, pid::lowMono)));
+    inLever = std::make_unique<Lever> (p.apvts);
+    for (auto* c : std::initializer_list<juce::Component*> { lowMono.get(), inLever.get(), &overLamp, &fan, &correlation, &loudness, &monoButton,
+                                                              &sideButton, &matchButton, &aButton, &bButton, &copyButton, &undoButton, &redoButton,
+                                                              &gearButton, &hintLabel, &versionLabel })
+        addAndMakeVisible (c);
+
+    // every edit that ends updates Undo / Redo at once (no waiting for the timer)
+    auto edited = [this] { refreshButtons(); };
+    for (auto* c : knobs)  c->onEdited = edited;
+    for (auto* c : wells)  c->onEdited = edited;
+    lowMono->onEdited = edited;
+    inLever->onEdited = edited;
+
+    monoButton.onClick = [this] { setListen (1); };
+    sideButton.onClick = [this] { setListen (2); };
+    matchButton.onClick = [this] { match(); };
+    aButton.onClick = [this] { proc.setActiveSlot (0); refreshButtons(); };
+    bButton.onClick = [this] { proc.setActiveSlot (1); refreshButtons(); };
+    copyButton.onClick = [this] { proc.copyActiveSlotToOther(); refreshButtons(); };
+    undoButton.onClick = [this] { proc.undo(); refreshButtons(); };
+    redoButton.onClick = [this] { proc.redo(); refreshButtons(); };
+    gearButton.onClick = [this]
+    {
+        juce::Component::SafePointer<MainView> safe (this);
+        createSettingsMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton),
+                                            [safe] (int r) { if (safe != nullptr) safe->settingsMenuChosen (r); });
+    };
+
+    // no button keeps the keyboard after a click: Enter would press it again instead of reaching the host
+    for (auto* b : std::initializer_list<juce::Button*> { &monoButton, &sideButton, &matchButton, &aButton, &bButton, &copyButton, &undoButton,
+                                                          &redoButton, &gearButton })
+        b->setWantsKeyboardFocus (false);
+
+    for (auto* l : { &hintLabel, &versionLabel })
+    {
+        l->setFont (uiFont (16.0f));
+        l->setMinimumHorizontalScale (1.0f);
+        l->setInterceptsMouseClicks (false, false);
+        l->setBorderSize ({ 0, 0, 0, 0 });
+    }
+    hintLabel.setJustificationType (juce::Justification::centredLeft);
+    versionLabel.setJustificationType (juce::Justification::centredRight);
+    versionLabel.setText (juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, juce::dontSendNotification);
+
+    // ---- hint bar texts (the Windows key names; a Mac shows Cmd / Option). The numbers come from the DSP constants.
+    setHint (*knobs[kWidthKnob], ko (u8"WIDTH — 좌우 폭 (") + num (kWidthMinDb) + " ~ " + signedNum (kWidthMaxDb)
+                                     + ko (u8" dB). 올리면 넓어지고 내리면 모입니다. 모노로 합친 소리는 그대로입니다 (더블클릭 = 0)"));
+    setHint (*knobs[kSpaceKnob], ko (u8"SPACE — 좌우의 중저음만 넓히거나 모읍니다 (") + num (kSpaceMinDb) + " ~ " + signedNum (kSpaceMaxDb)
+                                     + ko (u8" dB). 공간이 깊고 크게 들립니다. 범위는 SHUFFLE (더블클릭 = 0)"));
+    setHint (*knobs[kShuffleKnob], ko (u8"SHUFFLE — SPACE가 걸리는 위쪽 끝 (") + num (kShuffleMinHz) + " ~ " + num (kShuffleMaxHz)
+                                       + ko (u8" Hz). SPACE가 0이면 소리가 바뀌지 않습니다 (더블클릭 = ") + num (kShuffleDefaultHz) + ")");
+    setHint (*lowMono, ko (u8"LOW MONO — 이 주파수 아래의 좌우를 가운데로 모아 저음을 단단하게 합니다 (") + num (kLowMonoHz[1]) + " ~ "
+                           + num (kLowMonoHz[kNumLowMono - 1]) + ko (u8" Hz, 더블클릭 = OFF)"));
+    setHint (*knobs[kAttackKnob], ko (u8"ATTACK — 가운데에서 소리가 때리는 순간만 키웁니다 (") + num (kAttackMinDb) + " ~ " + signedNum (kAttackMaxDb)
+                                      + ko (u8" dB). 이어지는 소리는 그대로, 내리면 부드러워집니다 (더블클릭 = 0)"));
+    setHint (*knobs[kLengthKnob], ko (u8"LENGTH — 때린 뒤 키운 소리가 남는 길이 (") + num (kLengthMinMs) + " ~ " + num (kLengthMaxMs)
+                                      + ko (u8" ms). 짧으면 딱딱 끊기고 길면 몸통까지 커집니다 (더블클릭 = ") + num (kLengthDefaultMs) + ")");
+    setHint (*knobs[kFocusKnob], ko (u8"FOCUS — ATTACK이 노리는 높이. LO = 킥처럼 낮은 소리, HI = 스네어·자음처럼 밝은 소리 (더블클릭 = 가운데)"));
+    setHint (*knobs[kDriveKnob], ko (u8"DRIVE — 가운데 소리에만 배음을 더하고 튀는 꼭대기를 둥글게 누릅니다 (0 ~ ") + num (kDriveMax)
+                                     + ko (u8" %). 크기는 거의 그대로입니다 (더블클릭 = 0)"));
+    setHint (*knobs[kOutputKnob], ko (u8"OUTPUT — 최종 출력 레벨 (") + num (kOutputMinDb) + " ~ " + signedNum (kOutputMaxDb)
+                                      + ko (u8" dB). 더블클릭 = 0 dB, Ctrl+드래그 = 미세 조절"));
+    const auto typeHint = ko (u8" — 더블클릭해서 값을 직접 입력합니다 (Enter = 적용, Esc = 취소)");
+    for (int k = 0; k < kNumKnobs; ++k)
+        setHint (*wells[k], knobSpec (k).caption + typeHint);
+    setHint (lowMonoWell(), "LOW MONO" + typeHint);
+
+    setHint (fan, ko (u8"부채가 펼쳐진 만큼이 지금 좌우 폭입니다. 점선은 들어온 소리의 폭, 점은 소리의 위치 (위 = 가운데, L·R = 한쪽 끝)"));
+    setHint (correlation, ko (u8"좌우가 얼마나 닮았는지 — +1 = 모노, 0 = 서로 다름. 0 아래로 내려가면 모노로 들을 때 소리가 비어 보입니다"));
+    setHint (loudness, ko (u8"LOUDNESS — 들어온 소리보다 얼마나 커졌는지 (OUTPUT 앞에서, 최근 10초). MATCH를 누르면 이만큼 되돌립니다"));
+    setHint (matchButton, ko (u8"MATCH — OUTPUT을 맞춰 켜기 전과 같은 크기로 만듭니다. 커져서 좋게 들리는 착각 없이 비교할 수 있습니다"));
+    setHint (monoButton, ko (u8"MONO — 모노로 합친 소리를 들어 봅니다. 다시 누르면 스테레오. 내보낼 때와 프로젝트를 열 때는 늘 스테레오입니다"));
+    setHint (sideButton, ko (u8"SIDE — 좌우 성분만 들어 봅니다. 다시 누르면 스테레오. 내보낼 때와 프로젝트를 열 때는 늘 스테레오입니다"));
+    setHint (*inLever, ko (u8"IN — 내리면 바이패스 (원음 그대로, 지연 보정됨)"));
+    setHint (overLamp, ko (u8"OVER — 출력이 0 dBFS에 닿으면 ") + num (kOverHoldMs / 1000.0) + ko (u8"초 동안 켜집니다"));
+    setHint (aButton, ko (u8"A / B — 두 설정을 오가며 비교합니다. B는 처음 누를 때 A를 복사해 시작합니다"));
+    setHint (bButton, ko (u8"A / B — 두 설정을 오가며 비교합니다. B는 처음 누를 때 A를 복사해 시작합니다"));
+    setHint (undoButton, ko (u8"Undo — 방금 바꾼 것을 되돌립니다"));
+    setHint (redoButton, ko (u8"Redo — 되돌린 것을 다시 적용합니다"));
+    setHint (gearButton, ko (u8"설정(톱니) — 테마 Sakura / Dark, 화면 배율 ") + num (kScales[0] * 100.0) + " ~ "
+                              + num (kScales[std::size (kScales) - 1] * 100.0) + " %");
+
+    setSize (geo::kWidth, geo::kHeight);
+    layout();
+
+    theme->addChangeListener (this);
+    lastScale = theme->getScale();
+    applyTheme();
+    refreshButtons();
+    hintLabel.setText (defaultHint(), juce::dontSendNotification);
+    // what happened while no window was open is not shown as happening now
+    lastBlocks = proc.blockCount.load();
+    proc.outPeak.store (0.0f);
+    proc.attackDb.store (0.0f);
+    startTimerHz (60);
+}
+
+MainView::~MainView()
+{
+    juce::PopupMenu::dismissAllActiveMenus();     // (an open settings menu is drawn with this window's look)
+    stopTimer();
+    theme->removeChangeListener (this);
+}
+
+void MainView::layout()
+{
+    for (int k = 0; k < kNumKnobs; ++k)
+    {
+        knobs[k]->setBounds (Knob::panelBounds (k));
+        wells[k]->setBounds (box (wellBox (knobSpec (k).centre, knobSpec (k).big)));
+    }
+    lowMono->setBounds (SteppedKnob::panelBounds());
+    lowMonoWell().setBounds (box (wellBox (lowMonoCentre(), false)));
+    inLever->setBounds (Lever::panelBounds());
+    attackRing.setBounds (AttackRing::panelBounds());
+    fan.setBounds (box (fanFace()));
+    correlation.setBounds (CorrelationBar::panelBounds());
+    loudness.setBounds (box (loudnessBox()));
+    const float glow = geo::kLampR * 2.3f + 1.0f;
+    overLamp.setBounds (juce::Rectangle<float> (2.0f * glow, 2.0f * glow).withCentre ({ geo::kOverX, geo::kOverY }).getSmallestIntegerContainer());
+
+    monoButton.setBounds (box ({ geo::kListenX - 0.5f * geo::kListenW, geo::kMonoY, geo::kListenW, geo::kButtonH }));
+    sideButton.setBounds (box ({ geo::kListenX - 0.5f * geo::kListenW, geo::kSideY, geo::kListenW, geo::kButtonH }));
+    matchButton.setBounds (box ({ geo::kMatchX - 0.5f * geo::kMatchW, geo::kMatchY, geo::kMatchW, geo::kButtonH }));
+
+    // buttons, right to left: gear | Redo | Undo | Copy to B / A | B | A, each as wide as its text needs
+    const auto f = uiFont (16.0f, true);
+    auto widthFor = [&] (const juce::String& t) { return std::ceil (textWidth (f, t)) + 28.0f; };
+    float x = geo::kButtonsRight - geo::kButtonH;
+    const float y = geo::kButtonsY, h = geo::kButtonH;
+    gearButton.setBounds (box ({ x, y, h, h }));
+    auto place = [&] (juce::Button& b, float w, float gap)
+    {
+        x -= gap + w;
+        b.setBounds (box ({ x, y, w, h }));
+    };
+    place (redoButton, widthFor ("Redo"), 12.0f);
+    place (undoButton, widthFor ("Undo"), 6.0f);
+    place (copyButton, juce::jmax (widthFor ("Copy to B"), widthFor ("Copy to A")), 18.0f);
+    place (bButton, widthFor ("B") + 8.0f, 6.0f);
+    place (aButton, widthFor ("A") + 8.0f, 6.0f);
+
+    hintLabel.setBounds (box ({ 16.0f, geo::kHintTop, (float) geo::kWidth - 16.0f - geo::kVersionW - 12.0f, (float) geo::kHeight - geo::kHintTop }));
+    versionLabel.setBounds (box ({ (float) geo::kWidth - geo::kVersionW - 12.0f, geo::kHintTop, geo::kVersionW, (float) geo::kHeight - geo::kHintTop }));
+}
+
+void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    applyTheme();
+    if (onScaleChanged && theme->getScale() != lastScale)
+        onScaleChanged (theme->getScale());
+    lastScale = theme->getScale();
+}
+
+void MainView::applyTheme()
+{
+    const auto& p = pal();
+    if (auto* lf = dynamic_cast<SensuLookAndFeel*> (&getLookAndFeel()))
+        lf->applyPalette (p);
+    sendLookAndFeelChange();
+    for (auto* w : wells)
+        w->applyThemeColours();
+    hintLabel.setColour (juce::Label::textColourId, p.barText);
+    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.75f));
+    plate = {};         // drawn again in the new colours
+    repaint();
+}
+
+void MainView::refreshButtons()
+{
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
+    const int slot = proc.getActiveSlot();
+    aButton.setToggleState (slot == 0, juce::dontSendNotification);
+    bButton.setToggleState (slot == 1, juce::dontSendNotification);
+    const juce::String copyText = slot == 0 ? "Copy to B" : "Copy to A";
+    if (copyButton.getButtonText() != copyText)
+        copyButton.setButtonText (copyText);
+    setHint (copyButton, copyText + ko (u8" — 지금 설정을 ") + (slot == 0 ? "B" : "A") + ko (u8"에 그대로 복사합니다"));
+
+    const int listen = juce::roundToInt (proc.apvts.getRawParameterValue (pid::listen)->load());
+    monoButton.setToggleState (listen == 1, juce::dontSendNotification);
+    sideButton.setToggleState (listen == 2, juce::dontSendNotification);
+}
+
+/** MONO or SIDE; the one that is on goes back to stereo. */
+void MainView::setListen (int which)
+{
+    auto* p = proc.apvts.getParameter (pid::listen);
+    const int now = juce::roundToInt (p->convertFrom0to1 (p->getValue()));
+    p->beginChangeGesture();
+    p->setValueNotifyingHost (p->convertTo0to1 ((float) (now == which ? 0 : which)));
+    p->endChangeGesture();
+    refreshButtons();
+}
+
+void MainView::match()
+{
+    using M = SensuAudioProcessor::Match;
+    const auto done = proc.matchOutput();
+    const auto text = wells[kOutputKnob]->getText();
+    if (done == M::tooShort)
+        say (ko (u8"MATCH — 소리를 ") + num (SensuAudioProcessor::kMatchSeconds) + ko (u8"초 넘게 재생한 뒤에 눌러 주세요 (설정을 바꾸면 그때부터 다시 잽니다)"));
+    else if (done == M::limited)
+        say (ko (u8"MATCH — OUTPUT을 끝까지(") + text + ko (u8") 돌렸지만 크기 차이가 더 큽니다"));
+    else
+        say (ko (u8"MATCH — OUTPUT을 ") + text + ko (u8"로 맞췄습니다. IN을 내렸을 때와 같은 크기입니다"));
+    refreshButtons();
+}
+
+void MainView::say (const juce::String& text)
+{
+    said = text;
+    sayUntilMs = lastTickMs + kSayMs;
+    updateHint();
+}
+
+//==============================================================================
+juce::PopupMenu MainView::createSettingsMenu()
+{
+    const auto cur = currentTheme();
+    juce::PopupMenu m;
+    m.setLookAndFeel (&getLookAndFeel());
+    m.addSectionHeader ("Theme");
+    m.addItem (kMenuThemeSakura, "Sakura", true, cur == ThemeId::Sakura);
+    m.addItem (kMenuThemeDark, "Dark", true, cur == ThemeId::Dark);
+    m.addSeparator();
+    m.addSectionHeader ("UI Scale");
+    for (int i = 0; i < (int) std::size (kScales); ++i)
+        m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true,
+                   std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    m.addSeparator();
+    m.addItem (kMenuVersion, versionLabel.getText(), false);
+    return m;
+}
+
+void MainView::settingsMenuChosen (int r)
+{
+    if (r == kMenuThemeSakura)      theme->setTheme (ThemeId::Sakura);
+    else if (r == kMenuThemeDark)   theme->setTheme (ThemeId::Dark);
+    else if (r >= kMenuScaleBase && r < kMenuScaleBase + (int) std::size (kScales))
+        theme->setScale (kScales[r - kMenuScaleBase]);
+}
+
+juce::String MainView::defaultHint()
+{
+    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다");
+}
+
+bool MainView::isIdle (const juce::Component* c) const
+{
+    if (! proc.isMonoLayout())
+        return false;
+    for (int k : { (int) kWidthKnob, (int) kSpaceKnob, (int) kShuffleKnob })
+        if (c == knobs[k] || c == wells[k])
+            return true;
+    return c == lowMono.get() || c == wells[kNumKnobs] || c == &monoButton || c == &sideButton;
+}
+
+juce::String MainView::hintFor (juce::Component* c) const
+{
+   #if JUCE_MAC
+    const bool mac = true;
+   #else
+    const bool mac = false;
+   #endif
+    for (auto* x = c; x != nullptr && x != this; x = x->getParentComponent())
+    {
+        if (isIdle (x))
+            return ko (u8"모노 트랙에는 좌우가 없어 쓰이지 않습니다. 스테레오 트랙이나 버스에 걸어 주세요");
+        const auto& props = x->getProperties();
+        if (props.contains ("hint"))
+            return keyNames (props["hint"].toString(), mac);
+    }
+    return defaultHint();
+}
+
+void MainView::updateHint()
+{
+    if (lastTickMs < sayUntilMs)
+    {
+        hintLabel.setText (said, juce::dontSendNotification);
+        return;
+    }
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr), juce::dontSendNotification);
+}
+
+void MainView::timerCallback()
+{
+    tick (juce::Time::getMillisecondCounterHiRes());
+}
+
+void MainView::tick (double now)
+{
+    // audio arrives in bursts: the displays take new readings only on new blocks, keep them between bursts,
+    // and go to rest once nothing has arrived for a while
+    const auto blocks = proc.blockCount.load();
+    const bool fresh = blocks != lastBlocks;
+    lastBlocks = blocks;
+    if (fresh)
+        lastFreshMs = now;
+    const bool stale = now - lastFreshMs >= kStaleMs;
+    const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
+    lastTickMs = now;
+
+    const bool bypassed = ! inLever->isUp();
+    fan.setBypassed (bypassed);
+    if (fresh)
+    {
+        reading.read (proc.getEngine(), bypassed);
+        fan.setReading (reading);
+        correlation.setReading (reading);
+        attackRing.setReading (proc.attackDb.exchange (0.0f));
+        if (proc.outPeak.exchange (0.0f) >= 1.0f)
+            overUntilMs = now + kOverHoldMs;
+    }
+    else if (stale)
+    {
+        fan.setSilent();
+        correlation.setSilent();
+    }
+    if (fresh || loudness.getText().isEmpty())
+    {
+        double db = 0.0, seconds = 0.0;
+        const bool known = proc.getEngine().loudnessChange (db, seconds) && seconds > 0.25;
+        loudness.setText (known ? signedDbText ((float) db) : juce::String ("-"));
+    }
+    overLamp.setTarget (! bypassed && now < overUntilMs ? 1.0f : 0.0f);
+    overLamp.tick (dt);
+    attackRing.tick (dt);
+    fan.tick (dt);
+    correlation.tick (dt);
+    lowMono->tick (dt);
+
+    for (auto* c : getChildren())
+        if (const float a = isIdle (c) ? 0.45f : 1.0f; c->getAlpha() != a)
+            c->setAlpha (a);
+    for (auto* w : wells)
+        w->refreshIfStale();
+    refreshButtons();
+    updateHint();
+
+    // about once a second: a theme picked in another copy of the plug-in that does not share this one's memory
+    // (a VST3 and an Audio Unit in one host) reaches this window through the settings file
+    if (++ticks % 60 == 0)
+        theme->syncWithFile();
+}
+
+void MainView::paint (juce::Graphics& g)
+{
+    // the panel is drawn once, at the pixel size it is shown in, and again only when the theme or the scale changes
+    const float scale = juce::jmax (0.25f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (plate.isNull() || std::abs (scale - plateScale) > 1.0e-4f || plateTheme != currentTheme())
+    {
+        plateScale = scale;
+        plateTheme = currentTheme();
+        plate = juce::Image (juce::Image::RGB, juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale), false);
+        juce::Graphics pg (plate);
+        pg.addTransform (juce::AffineTransform::scale (scale));
+        drawFaceplate (pg, pal());
+    }
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+    g.drawImage (plate, getLocalBounds().toFloat());
+}
+
+//==============================================================================
+SensuAudioProcessorEditor::SensuAudioProcessorEditor (SensuAudioProcessor& p)
+    : AudioProcessorEditor (p), view (p)
+{
+    setLookAndFeel (&lnf);
+    addAndMakeVisible (view);
+    view.onScaleChanged = [this] (float s) { applyScale (s); };
+    setResizable (false, false);        // the size is the UI scale setting (gear button)
+    applyScale (theme->getScale());
+}
+
+SensuAudioProcessorEditor::~SensuAudioProcessorEditor()
+{
+    view.onScaleChanged = nullptr;
+    setLookAndFeel (nullptr);
+}
+
+void SensuAudioProcessorEditor::applyScale (float s)
+{
+    scale = juce::jlimit (0.75f, 2.0f, s);
+    view.setTransform (juce::AffineTransform::scale (scale));
+    setSize (juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale));
+    view.setBounds (0, 0, geo::kWidth, geo::kHeight);
+}
+
+void SensuAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().plateBottom); }
+
+void SensuAudioProcessorEditor::resized()
+{
+    view.setBounds (0, 0, geo::kWidth, geo::kHeight);
+}

@@ -1,0 +1,267 @@
+#pragma once
+
+#include <functional>
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "Faceplate.h"
+
+namespace sensu
+{
+
+/** Repaints a moving part of the panel and counts it (the UI test checks that nothing is redrawn at rest). */
+void redraw (juce::Component&);
+int getRedrawCount() noexcept;
+
+//==============================================================================
+/** LOW MONO: a knob with detents. Click a number or a dot = that position; drag up or right = more (one position per
+    few pixels); wheel = one position per notch (the parts of a notch a touchpad or a fine wheel sends add up);
+    double-click the cap = the default. The numbers by it are engraved on the panel; this draws the cap and the dots. */
+class SteppedKnob : public juce::Component
+{
+public:
+    explicit SteppedKnob (juce::AudioProcessorValueTreeState&);
+    ~SteppedKnob() override;
+
+    void paint (juce::Graphics&) override;
+    bool hitTest (int x, int y) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    void tick (float dtSeconds);
+    void setAnimationForTesting (bool shouldAnimate);
+
+    int getIndex() const noexcept { return index; }
+    static constexpr int getNumPositions() noexcept { return kNumLowMono; }
+    float getShownAngleDeg() const noexcept { return shownDeg; }
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** In this component's coordinates. */
+    juce::Point<float> capCentre() const;
+    juce::Point<float> labelCentre (int k) const;
+    juce::Point<float> dotCentre (int position) const;
+    /** Logical pixels of drag per position. */
+    static constexpr float kPixelsPerStep = 24.0f;
+    /** Where this knob goes in the view: around all of its click areas. */
+    static juce::Rectangle<int> panelBounds();
+
+    std::function<void()> onEdited;       // after every edit that ended (the editor updates Undo / Redo at once)
+
+    static constexpr float kSmoothWheelStep = 0.25f;
+
+private:
+    enum class Hit { none, cap, label, dot };
+    Hit hitAt (juce::Point<float>, int& which) const;
+    void setIndexAsCompleteGesture (int);
+    void shown (float value);
+
+    juce::RangedAudioParameter* param = nullptr;
+    int index = 0, downIndex = 0;
+    float shownDeg = 0.0f, speedDegPerS = 0.0f;
+    bool animate = true, moved = false, gestureOpen = false;
+    float wheelSum = 0.0f;                // trackpad (macOS)
+    int wheelUnits = 0;                   // Windows: messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
+    juce::int64 lastWheelMs = 0;
+    juce::ParameterAttachment attachment;
+};
+
+//==============================================================================
+/** The other knobs: a cap that turns 270 degrees. Drag, wheel, Ctrl / Cmd + drag = fine, double-click = the default.
+    The scale is engraved on the panel. */
+class Knob : public juce::Slider
+{
+public:
+    Knob (juce::AudioProcessorValueTreeState&, int knob);
+    ~Knob() override;
+
+    bool hitTest (int x, int y) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd + drag: a tenth of the movement
+    /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
+    float getPointerAngle();
+    static juce::Rectangle<int> panelBounds (int knob);
+
+    std::function<void()> onEdited;
+
+private:
+    juce::RangedAudioParameter* param = nullptr;
+    float radius = 28.0f;
+    bool dragging = false;
+    juce::Point<float> downPos, lastPos, fedPos;  // the mouse (at the press, last), and the position the slider is handed instead
+    double downProportion = 0.0;                  // where the knob was at the press
+    std::unique_ptr<juce::SliderParameterAttachment> attachment;
+};
+
+//==============================================================================
+/** The value under a knob; double-click to type one (Enter = apply, Esc = cancel). Text with no value in it
+    changes nothing. */
+class ValueWell : public juce::Label
+{
+public:
+    ValueWell (juce::AudioProcessorValueTreeState&, const juce::String& paramID);
+    void paint (juce::Graphics&) override;
+    void applyThemeColours();
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** Shows the parameter's value; not while one is being typed (that would close the box and lose what is typed):
+        then the editor's next tick after the typing does it (refreshIfStale). */
+    void refresh();
+    void refreshIfStale() { if (stale && ! isBeingEdited()) refresh(); }
+
+    std::function<void()> onEdited;
+
+private:
+    juce::RangedAudioParameter* param = nullptr;
+    bool stale = false;
+    juce::ParameterAttachment attachment;
+};
+
+/** A well that only shows something: how much louder the sound has become. */
+class ReadingWell : public juce::Component
+{
+public:
+    ReadingWell() { setInterceptsMouseClicks (true, false); }
+    void paint (juce::Graphics&) override;
+    void setText (const juce::String&);
+    const juce::String& getText() const noexcept { return text; }
+
+private:
+    juce::String text;
+};
+
+//==============================================================================
+/** The bat-handle lever IN: up = in circuit (Bypass off). A click (released over it) flips it. */
+class Lever : public juce::Component
+{
+public:
+    explicit Lever (juce::AudioProcessorValueTreeState&);
+
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    bool isUp() const noexcept { return up; }
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** In this component's coordinates. */
+    juce::Point<float> leverCentre() const;
+    static juce::Rectangle<int> panelBounds();
+
+    std::function<void()> onEdited;
+
+private:
+    juce::RangedAudioParameter* param = nullptr;
+    bool up = true;
+    juce::ParameterAttachment attachment;
+};
+
+//==============================================================================
+/** The OVER lamp. Rises in 30 ms, falls in 400 ms. */
+class Lamp : public juce::Component
+{
+public:
+    explicit Lamp (float lensRadius) : radius (lensRadius) { setInterceptsMouseClicks (true, false); }
+    void paint (juce::Graphics&) override;
+    bool hitTest (int x, int y) override;    // the lens and its rim (the glow around it is not a target)
+    float getLensRadius() const noexcept { return radius + 2.0f; }
+    void setTarget (float t) noexcept { target = juce::jlimit (0.0f, 1.0f, t); }
+    void tick (float dtSeconds);
+    float getBrightness() const noexcept { return brightness; }
+    float getTarget() const noexcept { return target; }
+    void setBrightnessForTesting (float b) { brightness = target = b; repaint(); }
+
+private:
+    float radius = 6.0f, brightness = 0.0f, target = 0.0f;
+};
+
+//==============================================================================
+/** The ring around ATTACK: how far the gain goes at each onset, on the knob's own scale. Follows at once, falls back
+    in about a third of a second. */
+class AttackRing : public juce::Component
+{
+public:
+    AttackRing() { setInterceptsMouseClicks (false, false); }
+    void paint (juce::Graphics&) override;
+    void setReading (float db) noexcept;              // dB with its sign, from the audio since the last call
+    void tick (float dtSeconds);
+    float getShownDb() const noexcept { return shown; }
+    static juce::Rectangle<int> panelBounds();
+
+private:
+    float shown = 0.0f, drawn = 0.0f;
+};
+
+//==============================================================================
+/** What the fan shows: read from the engine's memory of the last samples. */
+struct ScopeReading
+{
+    static constexpr int kPoints = 1400;              // dots
+    static constexpr int kPowerSamples = 2048;        // for the correlation
+    static constexpr int kWidthHops = 4;              // for the widths: 0.4 s
+    std::vector<juce::Point<float>> points;           // side (left negative) and mid, newest first
+    double cross = 0.0, left = 0.0, right = 0.0;      // the sums of L R, L L and R R (after)
+    double mid[2] {}, side[2] {};                     // before / after, weighted like loudness (the low bass counts little)
+    void read (const Engine&, bool bypassed);
+};
+
+/** The window over the panel's middle: a folding fan that opens as wide as the sound is (the angle whose tangent is the
+    side's level over the mid's, both weighted like loudness: 0 = mono, 45 degrees to each side = left and right have
+    nothing in common), two marks at the width the sound came in with, and the sound's samples as dots: up = the centre,
+    45 degrees = one side alone. */
+class FanDisplay : public juce::Component
+{
+public:
+    FanDisplay() { setInterceptsMouseClicks (true, false); }
+    void paint (juce::Graphics&) override;
+    void setReading (const ScopeReading&);
+    /** Nothing plays: the dots fade, the fan stays as it was for a moment and closes. */
+    void setSilent();
+    void setBypassed (bool);
+    void tick (float dtSeconds);
+
+    /** Half the opening in degrees, before and after; negative: nothing to show. */
+    float getWidthBefore() const noexcept { return known ? shownDeg[0] : -1.0f; }
+    float getWidthAfter() const noexcept { return known ? shownDeg[1] : -1.0f; }
+    float getFade() const noexcept { return fade; }
+    int getNumDots() const noexcept { return (int) dots.size(); }
+    juce::String widthText (bool after) const;
+
+private:
+    void changed();
+    std::vector<juce::Point<float>> dots;             // mid up, side to the right; scaled, relative to the pivot
+    float shownDeg[2] {}, wantedDeg[2] {}, fade = 0.0f, peak = 1.0e-3f;
+    bool known = false, silent = true, bypassed = false, dirty = false;
+};
+
+/** The bar under the fan: how alike left and right are, -1 .. +1 (under 0 the sound gets thin in mono). */
+class CorrelationBar : public juce::Component
+{
+public:
+    CorrelationBar() { setInterceptsMouseClicks (true, false); }
+    void paint (juce::Graphics&) override;
+    void setReading (const ScopeReading&);
+    void setSilent() noexcept { silent = true; }
+    void tick (float dtSeconds);
+    float getValue() const noexcept { return shown; }
+    bool isLit() const noexcept { return fade > 0.0f; }
+    static juce::Rectangle<int> panelBounds();
+
+private:
+    double cross = 0.0, left = 0.0, right = 0.0;
+    float shown = 1.0f, wanted = 1.0f, fade = 0.0f;
+    bool silent = true;
+};
+
+/** Settings (gear) button: theme and UI scale. */
+class GearButton : public juce::Button
+{
+public:
+    GearButton() : juce::Button ("Settings") {}
+    void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
+};
+
+} // namespace sensu

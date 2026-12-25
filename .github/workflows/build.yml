@@ -1,0 +1,199 @@
+name: build
+
+# The Mac plug-ins (VST3 and Audio Unit, universal), built and tested; on a version tag Windows is built and tested as well and
+# both become a release.
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: 'also build and test on Windows'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # publish the release on version tags
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-26        # Apple Silicon; the Intel half of the universal files is tested through Rosetta
+    timeout-minutes: 45
+    env:
+      PLUGINS: build/Sensu_artefacts/Release
+      HOST: build/SensuHost_artefacts/Release/SensuHost
+      SHOT: build/SensuUiShot_artefacts/Release/SensuUiShot
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the name check reads every commit message
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: This machine, Python packages, JUCE 9.0.6
+        run: |
+          sw_vers; xcodebuild -version; sysctl -n machdep.cpu.brand_string hw.ncpu; cmake --version | head -1; ninja --version
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          python -m pip install --quiet numpy scipy soundfile
+          curl -fsSL https://github.com/juce-framework/JUCE/archive/refs/tags/9.0.6.tar.gz | tar xz
+          mv JUCE-9.0.6 JUCE
+
+      - name: Name check (files and commit messages)
+        run: bash tests/name_check.sh
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        id: build
+        run: cmake --build build --target Sensu_VST3 Sensu_AU SensuHost SensuUiShot
+
+      - name: Both kinds of Mac in both plug-ins, and the oldest macOS each half runs on
+        run: |
+          for f in $PLUGINS/VST3/Sensu.vst3/Contents/MacOS/Sensu $PLUGINS/AU/Sensu.component/Contents/MacOS/Sensu; do
+            lipo "$f" -verify_arch arm64 x86_64
+            vtool -show-build "$f" | grep -E "architecture|minos"
+          done
+
+      - name: Measurements, VST3
+        run: python -u tests/check_sensu.py $HOST $PLUGINS/VST3/Sensu.vst3 work_vst3
+
+      - name: Measurements, VST3, the Intel half through Rosetta
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          SENSU_ARCH: x86_64
+        run: python -u tests/check_sensu.py $HOST $PLUGINS/VST3/Sensu.vst3 work_vst3_intel
+
+      - name: The window
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: $SHOT ui_mac | grep -vE "^ *PASS"
+
+      - name: The window again with a 5 ms settle (nothing may depend on timers having fired), the Intel half
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: arch -x86_64 $SHOT ui_mac_intel 5 | grep -vE "^ *PASS"
+
+      - name: Package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir -p dist/Sensu-mac
+          cp -R $PLUGINS/VST3/Sensu.vst3 $PLUGINS/AU/Sensu.component dist/Sensu-mac/
+          codesign --force --deep --sign - dist/Sensu-mac/Sensu.vst3
+          codesign --force --deep --sign - dist/Sensu-mac/Sensu.component
+          codesign --verify --deep --strict dist/Sensu-mac/Sensu.vst3 dist/Sensu-mac/Sensu.component
+          cp packaging/mac/install.command packaging/mac/uninstall.command packaging/mac/*.txt LICENSE dist/Sensu-mac/
+          chmod +x dist/Sensu-mac/*.command
+          cd dist && ditto -c -k --sequesterRsrc --keepParent Sensu-mac Sensu-mac.zip && shasum -a 256 Sensu-mac.zip
+
+      - name: The package installed with its own script; Apple's Audio Unit validation on both halves
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir -p unpacked && ditto -x -k dist/Sensu-mac.zip unpacked
+          xattr -w com.apple.quarantine "0081;00000000;Safari;" unpacked/Sensu-mac/Sensu.component unpacked/Sensu-mac/Sensu.vst3
+          bash unpacked/Sensu-mac/install.command < /dev/null
+          test -z "$(xattr -lr ~/Library/Audio/Plug-Ins/Components/Sensu.component | grep quarantine)"
+          sleep 2
+          auval -v aufx Sns1 Rply
+          arch -x86_64 auval -v aufx Sns1 Rply | tail -5
+
+      - name: Measurements, Audio Unit (the installed one)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python -u tests/check_sensu.py $HOST ~/Library/Audio/Plug-Ins/Components/Sensu.component work_au
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Sensu-mac
+          path: dist/Sensu-mac.zip
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-mac
+          path: ui_mac*.png
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.windows
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages, JUCE 9.0.6
+        shell: bash
+        run: |
+          python -m pip install --quiet numpy scipy soundfile
+          curl -fsSL https://github.com/juce-framework/JUCE/archive/refs/tags/9.0.6.tar.gz | tar xz
+          mv JUCE-9.0.6 JUCE
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4 --target Sensu_VST3 SensuHost SensuUiShot
+
+      - name: Measurements, VST3
+        run: python -u tests/check_sensu.py build/SensuHost_artefacts/Release/SensuHost.exe build/Sensu_artefacts/Release/VST3/Sensu.vst3 work_vst3
+
+      - name: The window
+        run: build/SensuUiShot_artefacts/Release/SensuUiShot.exe ui_win
+
+      - name: Installer scripts (on copies that install into a temp folder)
+        run: python tests/check_install_bat.py
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Sensu-windows | Out-Null
+          Copy-Item -Recurse build/Sensu_artefacts/Release/VST3/Sensu.vst3 dist/Sensu-windows/
+          Copy-Item packaging/windows/* dist/Sensu-windows/
+          Copy-Item LICENSE dist/Sensu-windows/
+          Compress-Archive -Path dist/Sensu-windows -DestinationPath dist/Sensu-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sensu-windows
+          path: dist/Sensu-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-windows
+          path: ui_win*.png
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # One release with both zips, published only after both platforms have built and passed their tests.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ mac, windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Sensu-*
+          merge-multiple: true
+          path: dist
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Sensu-mac.zip
+            dist/Sensu-windows.zip
