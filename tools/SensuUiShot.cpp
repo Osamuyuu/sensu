@@ -2059,5 +2059,18 @@ static int processorTests()
         check ("U21 changed and changed back, OUTPUT and LISTEN moved: it is still the sound that has played", same == SensuAudioProcessor::Match::done && get (*p, pid::output) < -0.3f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
     }
 
+    // ================================================================ U22 LISTEN on a mono track
+    {
+        const auto music = makeSignal (sr, 2.0);
+        for (float listen : { 1.0f, 2.0f })
+        {
+            auto p = make (1), q = make (1);
+            auto* prm = p->apvts.getParameter (pid::listen);
+            prm->setValueNotifyingHost (prm->convertTo0to1 (listen));
+            const float got = play (*p, music, 1.5), want = play (*q, music, 1.5);
+            check (String ("U22 mono track, LISTEN on ") + (listen < 1.5f ? "MONO" : "SIDE") + ": the sound stays", got == want && want > 0.1f, "peak " + String (got, 4) + ", without it " + String (want, 4));
+        }
+    }
+
     return fails;
 }

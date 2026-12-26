@@ -140,8 +140,9 @@ EngineSettings SensuAudioProcessor::readSettings() const noexcept
     s.focus = (double) value (rFocus) / kFocusMax;
     s.drive = juce::jlimit (0.0, 1.0, (double) value (rDrive) / kDriveMax);
     s.outputDb = (double) value (rOutput);
-    // an export always gets the stereo sound, even if MONO or SIDE is still switched on for listening
-    s.listen = isNonRealtime() ? 0 : juce::jlimit (0, 2, juce::roundToInt (value (rListen)));
+    // an export always gets the stereo sound, even if MONO or SIDE is still switched on for listening; and on a mono track
+    // there is no side to listen to (SIDE would be silence, and its button cannot be pressed there)
+    s.listen = isNonRealtime() || monoLayout.load() ? 0 : juce::jlimit (0, 2, juce::roundToInt (value (rListen)));
     return s;
 }
 

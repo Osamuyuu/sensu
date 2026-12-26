@@ -337,6 +337,7 @@ k_bypass_huge = render("bypass_huge", 300.0 * music(FS, 1.0), FS, par(**dict(EVE
 k_output = {o: render(f"output{o}", music(FS, 1.0), FS, par(output=o)) for o in (-12, 4.5, 12)}
 k_listen = {(q, rt): render(f"listen{q}{rt}", music(FS), FS, par(**dict(EVERYTHING, listen=q)), ["--realtime"] if rt else []) for q in (0, 1, 2) for rt in (0, 1)}
 k_mono = render("mono", mid(music(FS))[:, None], FS, par(**EVERYTHING))
+k_mono_listen = {q: render(f"mono_listen{q}", mid(music(FS))[:, None], FS, par(**dict(EVERYTHING, listen=q)), ["--realtime"]) for q in (1, 2)}
 k_mono_as_stereo = render("mono_as_stereo", ms_to_lr(mid(music(FS)), 0 * mid(music(FS))), FS, par(**EVERYTHING))
 STATE = os.path.join(WORK, "state.bin")
 k_state = render("state", music(FS, 0.5), FS, par(**dict(EVERYTHING, listen=2, bypass=1)), ["--state", "--save-state", STATE])
@@ -581,6 +582,8 @@ check("K8 LISTEN while playing: MONO = the sum on both sides, SIDE = the differe
 check("K9 ... an export gets the stereo sound even if they are still on", all(np.array_equal(out(k_listen[(q, 0)]), st) for q in (0, 1, 2)))
 v = np.max(np.abs(out(k_mono)[:, 0] - out(k_mono_as_stereo)[:, 0]))
 check("K10 a mono track: the centre's controls work as on a stereo track", v < 2e-7 and lat(k_mono) == lat(k_mono_as_stereo), f"{v:.1e}")
+check("K10 ... and LISTEN, which has nothing to listen to there, does nothing", all(np.array_equal(out(k), out(k_mono)) for k in k_mono_listen.values()),
+      ", ".join(f"{n}: peak {np.max(np.abs(out(k_mono_listen[q]))):.3f} against {np.max(np.abs(out(k_mono))):.3f}" for q, n in ((1, "MONO"), (2, "SIDE"))))
 check("K11 a saved state opens with every setting the same, but listening to stereo", results[k_state]["statemism"] == "1" and loaded[k_loaded]["Listen"][0] == "Stereo"
       and all(abs(loaded[k_loaded][NAMES[p]][1] - norm(p, x)) < 2e-3 for p, x in dict(EVERYTHING, bypass=1).items()),
       ", ".join(f"{n} {t}" for n, (t, _) in loaded[k_loaded].items()))
