@@ -18,6 +18,7 @@
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+#include "SensuUiMeasure.h"
 
 // Every new object starts from bytes that make a NaN of a float and nonsense of a number: a member that nobody has set shows
 // up here on every machine, not only on the one whose memory happened not to be empty.
@@ -839,10 +840,13 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             drawFaceplate (g, pal(), panelLayout (view->getShownView()));
         }
         const auto& texts = engraveLog();
+        const auto& at = panelLayout (view->getShownView());
         auto solids = solidsLog();
         for (auto* b : std::initializer_list<Component*> { &view->aButton, &view->bButton, &view->copyButton, &view->undoButton,
-                                                           &view->redoButton, &view->gearButton, &view->monoButton, &view->sideButton, &view->matchButton })
-            solids.push_back ({ b->getBounds().toFloat(), false, "button" });
+                                                           &view->redoButton, &view->simpleButton, &view->fullButton, &view->gearButton,
+                                                           &view->monoButton, &view->sideButton, &view->matchButton })
+            if (b->isVisible())
+                solids.push_back ({ b->getBounds().toFloat(), false, "button" });
         float worstFit = 1.0e9f, minFont = 1.0e9f;
         String worstText;
         for (const auto& t : texts)
@@ -902,9 +906,9 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // the longest values fit their wells
         float worstWell = 1.0e9f;
         String worstWellText;
-        auto fits = [&] (const String& t, float room)
+        auto fits = [&] (const String& t, float room, float height)
         {
-            const float spare = room - 8.0f - textWidth (uiFont (kValueText, true), t);
+            const float spare = room - 8.0f - textWidth (uiFont (height, true), t);
             if (spare < worstWell)
             {
                 worstWell = spare;
@@ -912,23 +916,28 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             }
         };
         for (int k = 0; k < kNumKnobs; ++k)
-            for (int i = 0; i <= 200; ++i)
-                fits (textForValue (knobSpec (k).paramID, param (knobSpec (k).paramID)->convertFrom0to1 ((float) i / 200.0f)), (float) view->wells[k]->getWidth());
-        for (const auto& t : lowMonoTexts())
-            fits (t, (float) view->lowMonoWell().getWidth());
+            for (int i = 0; i <= 200 && view->wells[k]->isVisible(); ++i)
+                fits (textForValue (knobSpec (k).paramID, param (knobSpec (k).paramID)->convertFrom0to1 ((float) i / 200.0f)), (float) view->wells[k]->getWidth(), at.knobs[k].valueText);
+        if (view->lowMonoWell().isVisible())
+            for (const auto& t : lowMonoTexts())
+                fits (t, (float) view->lowMonoWell().getWidth(), at.knobs[kNumKnobs].valueText);
         for (auto t : { "+12.0 dB", "-12.0 dB", "-" })
-            fits (t, (float) view->loudness.getWidth());
+            fits (t, (float) view->loudness.getWidth(), at.valueText);
         check1 (label + " every value fits its well (tightest '" + worstWellText + "' " + String (worstWell, 1) + " px to spare)", worstWell >= 0.0f);
-        check1 (label + " the widths under the fan fit", textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"OUT 180\u00B0")) <= panelLayout (ViewId::Full).fan.widthBox (true).getWidth()
-                                                             && textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"IN 180\u00B0")) <= panelLayout (ViewId::Full).fan.widthBox (false).getWidth());
-        for (auto* b : { &view->undoButton, &view->redoButton, &view->copyButton, &view->monoButton, &view->sideButton, &view->matchButton })
-            for (const auto& t : { b->getButtonText(), String ("Copy to A") })
+        const auto widest = String::fromUTF8 (u8"180\u00B0");
+        check1 (label + " the texts under the fan fit", textWidth (uiFont (at.fan.text, true), (at.simple() ? ko (u8"지금 폭 ") : String ("OUT ")) + widest) <= at.fan.widthBox (true).getWidth()
+                                                            && textWidth (uiFont (at.fan.text, true), (at.simple() ? ko (u8"원음 폭 ") : String ("IN ")) + widest) <= at.fan.widthBox (false).getWidth()
+                                                            && (! at.simple() || textWidth (uiFont (at.fan.text), FanDisplay::restText()) <= at.fan.row.getWidth()));
+        for (auto* b : { &view->undoButton, &view->redoButton, &view->copyButton, &view->simpleButton, &view->fullButton, &view->monoButton, &view->sideButton, &view->matchButton })
+            for (const auto& t : { b->getButtonText(), String (b == &view->copyButton ? "Copy to A" : "Full (7)") })
             {
-                if (b != &view->copyButton && t == "Copy to A")
+                if (! b->isVisible() || (t == "Full (7)" && b != &view->fullButton))
                     continue;
-                const float need = textWidth (uiFont (kButtonText, true), t);
+                const float need = textWidth (view->getLookAndFeel().getTextButtonFont (*b, b->getHeight()), t);
                 check1 (label + " '" + t + "' fits its button (" + String (need, 1) + " of " + String (b->getWidth()) + " px)", need <= (float) b->getWidth() - 8.0f);
             }
+        const float over = textWidth (nameFont (at.nameText), "OVER");
+        check1 (label + " OVER fits its red ground (" + String (over, 1) + " of " + String (view->overWord.getWidth()) + " px)", over <= (float) view->overWord.getWidth());
     };
     textChecks ("U2");
     {
@@ -1033,6 +1042,37 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
        #endif
     }
 
+    // where the mouse reaches a control, no other control is in the way: asked pixel by pixel, as the window does it
+    auto clickAreas = [&] (const String& label)
+    {
+        int wrong = 0, reached = 0;
+        for (auto* c : view->getChildren())
+        {
+            if (c == &view->hintLabel || c == &view->versionLabel || c == &view->attackRing || ! c->isVisible())
+                continue;
+            for (int y = 0; y < c->getHeight(); ++y)
+                for (int x = 0; x < c->getWidth(); ++x)
+                {
+                    if (! c->hitTest (x, y))
+                        continue;
+                    ++reached;
+                    auto* at = view->getComponentAt (c->getPosition() + Point<int> (x, y));
+                    if (at != c && ! c->isParentOf (at) && ++wrong <= 5)
+                        say ("    " + c->getBounds().toString() + " is covered at " + String (c->getX() + x) + ", " + String (c->getY() + y) + " by "
+                             + (at != nullptr ? at->getBounds().toString() : String ("nothing")));
+                }
+        }
+        check1 (label + " no control covers another one's click area (" + String (reached) + " pixels)", wrong == 0 && reached > 50000);
+    };
+    // where a text engraved on the panel is
+    auto engravedInk = [] (const String& start)
+    {
+        for (const auto& t : engraveLog())
+            if (t.text.startsWith (start))
+                return t.ink;
+        return Rectangle<float>();
+    };
+
     // ================================================================ U3 LOW MONO, the knob with detents
     {
         auto& kn = *view->lowMono;
@@ -1098,25 +1138,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         doubleClickRaw (kn, kn.capCentre());
         check ("U3 double-click = OFF", get (pid::lowMono), 0.0f, 0.0f);
 
-        // where the mouse reaches a control, no other control is in the way: asked pixel by pixel, as the window does it
-        int wrong = 0, reached = 0;
-        for (auto* c : view->getChildren())
-        {
-            if (c == &view->hintLabel || c == &view->versionLabel || c == &view->attackRing || ! c->isVisible())
-                continue;
-            for (int y = 0; y < c->getHeight(); ++y)
-                for (int x = 0; x < c->getWidth(); ++x)
-                {
-                    if (! c->hitTest (x, y))
-                        continue;
-                    ++reached;
-                    auto* at = view->getComponentAt (c->getPosition() + Point<int> (x, y));
-                    if (at != c && ! c->isParentOf (at) && ++wrong <= 5)
-                        say ("    " + c->getBounds().toString() + " is covered at " + String (c->getX() + x) + ", " + String (c->getY() + y) + " by "
-                             + (at != nullptr ? at->getBounds().toString() : String ("nothing")));
-                }
-        }
-        check1 ("U3 no control covers another one's click area (" + String (reached) + " pixels)", wrong == 0 && reached > 50000);
+        clickAreas ("U3");
     }
 
     // ================================================================ U4 the turning knobs and their wells
@@ -1843,6 +1865,649 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         }
     }
 
+    // ================================================================ U23 the two views and the switch between them
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        auto savedView = [&]
+        {
+            PropertiesFile::Options o;
+            o.storageFormat = PropertiesFile::storeAsXML;
+            return PropertiesFile (testSettings, o).getValue ("view");
+        };
+        HostListener host;
+        proc->addListener (&host);
+        for (const auto& [id, v] : std::initializer_list<std::pair<String, float>> { { pid::width, 3.0f }, { pid::space, 4.0f }, { pid::drive, 20.0f } })
+            setP (id, v);
+        tickView (16.7);
+        // everything that a change of the view must leave alone
+        auto state = [&]
+        {
+            MemoryBlock mb;
+            proc->getStateInformation (mb);
+            return String (proc->getHistorySizeForTesting()) + " steps, " + String ((int) proc->canUndo()) + String ((int) proc->canRedo()) + ", " + String (gestures.begun + gestures.ended)
+                       + " gestures, told " + String (host.stateChanges) + " times, " + String (ed->getWidth()) + " x " + String (ed->getHeight()) + ", " + mb.toBase64Encoding();
+        };
+        auto places = [&]
+        {
+            String s;
+            for (auto* c : std::initializer_list<Component*> { &view->undoButton, &view->redoButton, &view->simpleButton, &view->fullButton, &view->gearButton, &view->hintLabel, &view->versionLabel })
+                s << c->getBounds().toString() << (c->isVisible() ? " | " : " hidden | ");
+            return s;
+        };
+        auto shows = [&] (ViewId v) { return currentView() == v && view->getShownView() == v && view->simpleButton.getToggleState() == (v == ViewId::Simple)
+                                              && view->fullButton.getToggleState() == (v == ViewId::Full); };
+        const auto before = state(), header = places();
+        view->simpleButton.onClick();
+        check1 ("U23 Simple clicked: the window shows it, its half of the switch is lit", shows (ViewId::Simple));
+        checkText ("U23 ... and it is saved", savedView(), "Simple");
+        int wrong = 0;
+        for (auto* c : std::initializer_list<Component*> { view->knobs[kWidthKnob], view->knobs[kAttackKnob], view->knobs[kOutputKnob], view->wells[kWidthKnob], view->wells[kAttackKnob],
+                                                           view->wells[kOutputKnob], &view->matchButton, &view->loudness, view->inLever.get(), &view->overLamp, &view->fan, &view->correlation })
+            wrong += c->isVisible() ? 0 : 1;
+        for (auto* c : std::initializer_list<Component*> { view->knobs[kSpaceKnob], view->knobs[kShuffleKnob], view->knobs[kLengthKnob], view->knobs[kFocusKnob], view->knobs[kDriveKnob],
+                                                           view->wells[kSpaceKnob], view->wells[kShuffleKnob], view->wells[kLengthKnob], view->wells[kFocusKnob], view->wells[kDriveKnob],
+                                                           view->lowMono.get(), &view->lowMonoWell(), &view->monoButton, &view->sideButton, &view->aButton, &view->bButton, &view->copyButton })
+            wrong += c->isVisible() ? 1 : 0;
+        check ("U23 Simple shows WIDTH, ATTACK, OUTPUT, MATCH, LOUDNESS, IN, OVER, the fan and the bar, and nothing else (wrong ones)", (float) wrong, 0.0f, 0.0f);
+        checkText ("U23 the buttons both views have stay where they are", places(), header);
+        view->fullButton.onClick();
+        check1 ("U23 Full clicked: all of it is there again", shows (ViewId::Full) && view->lowMono->isVisible() && view->sideButton.isVisible() && view->wells[kFocusKnob]->isVisible());
+        checkText ("U23 ... and it is saved", savedView(), "Full");
+        check1 ("U23 no setting, undo step, gesture or size of the window has changed, the host was told nothing", state() == before);
+        for (int k = 0; k < 100; ++k)
+        {
+            (k % 2 == 0 ? view->simpleButton : view->fullButton).onClick();
+            tickView (5.0);
+        }
+        check1 ("U23 100 clicks in half a second: the last one counts, and still nothing else has changed", shows (ViewId::Full) && state() == before);
+        proc->removeListener (&host);
+        (void) snapshot (*ed);
+        const int draws = getFaceplateDrawCount();
+        theme.setView (ViewId::Simple);
+        for (int k = 0; k < 3; ++k)
+            (void) snapshot (*ed);
+        check ("U15 another view: the panel drawn once more", (float) (getFaceplateDrawCount() - draws), 1.0f, 0.0f);
+        theme.setView (ViewId::Full);
+
+        // a second window: opens as the first, follows it at once, and may be closed right after a click
+        {
+            auto other = makeProc (block, nullptr);
+            std::unique_ptr<AudioProcessorEditor> eo (other->createEditorIfNeeded());
+            auto& vo = dynamic_cast<SensuAudioProcessorEditor*> (eo.get())->getView();
+            vo.useManualClockForTesting();
+            check1 ("U23 a second window opens in Full like the first", vo.getShownView() == ViewId::Full && vo.lowMono->isVisible());
+            vo.simpleButton.onClick();
+            check1 ("U23 Simple clicked there: the first follows at once", shows (ViewId::Simple) && vo.getShownView() == ViewId::Simple && ! view->lowMono->isVisible());
+            vo.fullButton.onClick();
+            other->editorBeingDeleted (eo.get());
+            eo.reset();
+            settle();
+            check1 ("U23 closed right after a click: the first window shows Full and goes on", shows (ViewId::Full));
+            tickView (16.7);
+        }
+        // a value that is being typed when the view changes
+        auto typing = [&] (ValueWell& w, const String& text)
+        {
+            w.showEditor();
+            if (auto* te = w.getCurrentTextEditor())
+                te->setText (text, false);
+        };
+        typing (*view->wells[kDriveKnob], "42");
+        view->simpleButton.onClick();
+        check ("U23 DRIVE being typed when Simple is clicked: applied", get (pid::drive), 42.0f, 0.01f);
+        check1 ("U23 ... and its box is closed", ! view->wells[kDriveKnob]->isBeingEdited());
+        typing (*view->wells[kWidthKnob], "-7");
+        view->fullButton.onClick();
+        check ("U23 WIDTH being typed when Full is clicked: applied", get (pid::width), -7.0f, 0.01f);
+        checkText ("U23 ... and shown", view->wells[kWidthKnob]->getText(), "-7.0 dB");
+        // the view changes in the middle of a drag (another window's click arrives): the drag goes on from there
+        for (int k : { (int) kWidthKnob, (int) kLengthKnob })
+        {
+            auto& kn = *view->knobs[k];
+            auto* prm = param (knobSpec (k).paramID);
+            prm->setValueNotifyingHost (0.3f);
+            const auto down = centreOf (kn), onPanel = down + kn.getPosition().toFloat();
+            float largest = 0.0f, last = prm->getValue();
+            auto moveTo = [&] (float up)
+            {
+                kn.mouseDrag (mk (kn, onPanel + Point<float> (0.0f, -up) - kn.getPosition().toFloat(), down, 1, true, left));
+                largest = jmax (largest, std::abs (prm->getValue() - last));
+                last = prm->getValue();
+            };
+            const int open = gestures.begun - gestures.ended;
+            kn.mouseDown (mk (kn, down, down, 1, false, left));
+            for (int j = 1; j <= 20; ++j)
+                moveTo ((float) j);
+            theme.setView (ViewId::Simple);
+            for (int j = 20; j <= 40; ++j)
+                moveTo ((float) j);
+            kn.mouseUp (mk (kn, onPanel + Point<float> (0.0f, -40.0f) - kn.getPosition().toFloat(), down, 1, true, left));
+            check1 ("U23 " + knobSpec (k).caption + ", the view changes half way through a drag of 40 px: 16 % of the way as ever (" + String (last - 0.3f, 3) + "), no jump (largest step "
+                        + String (largest, 3) + "), its gesture ended", std::abs (last - 0.46f) < 0.007f && largest <= 0.0125f && gestures.begun - gestures.ended == open);
+            theme.setView (ViewId::Full);
+        }
+        // a settings menu that is open meanwhile still answers
+        {
+            auto menu = view->createSettingsMenu();
+            theme.setView (ViewId::Simple);
+            view->settingsMenuChosen (2);
+            check1 ("U23 a settings menu opened before the view changed: its answer counts", currentTheme() == ThemeId::Dark && shows (ViewId::Simple));
+            theme.setTheme (ThemeId::Sakura);
+        }
+        // the settings file
+        theme.setView (ViewId::Simple);
+        {
+            PropertiesFile::Options o;
+            o.storageFormat = PropertiesFile::storeAsXML;
+            PropertiesFile other (testSettings, o);
+            other.setValue ("view", "Full");
+            other.saveIfNeeded();
+            testSettings.setLastModificationTime (Time::getCurrentTime() + RelativeTime::seconds (20.0));
+            for (int k = 0; k < 61; ++k)
+                tickView (16.7);
+            check1 ("U23 Full saved by another copy of the plug-in: this window shows it within a second", shows (ViewId::Full));
+        }
+        {
+            ThemeManager started;                 // (as in a host that has just been started)
+            check1 ("U23 a new start: Full as saved", currentView() == ViewId::Full);
+        }
+        for (const char* text : { "", "no settings at all", "<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"view\" val=\"Ful", "<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"view\" val=\"Fuller\"/></PROPERTIES>",
+                                  "<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"theme\" val=\"Dark\"/></PROPERTIES>" })
+        {
+            const File damaged = testRoot.getChildFile ("DamagedView.settings");
+            damaged.replaceWithText (text);
+            ThemeManager::setSettingsFileForTesting (damaged);
+            check1 ("U23 a settings file with '" + String (text).substring (0, 60).replace ("\"", "'") + "': Simple", ThemeManager::loadSavedView() == ViewId::Simple);
+        }
+        {
+            const File locked = testRoot.getChildFile ("Locked.settings");
+            testSettings.copyFileTo (locked);
+            locked.setReadOnly (true);
+            ThemeManager::setSettingsFileForTesting (locked);
+            view->simpleButton.onClick();
+            const bool changed = shows (ViewId::Simple);
+            for (int k = 0; k < 130; ++k)
+                tickView (16.7);
+            check1 ("U23 a settings file that cannot be written: the view changes all the same, and stays", changed && shows (ViewId::Simple));
+            locked.setReadOnly (false);
+            ThemeManager::setSettingsFileForTesting (testSettings);
+        }
+        theme.setView (ViewId::Full);
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+    }
+
+    // ================================================================ U24 the controls of the Simple view
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        float fullRadius[kNumKnobs];
+        for (int k = 0; k < kNumKnobs; ++k)
+            fullRadius[k] = view->knobs[k]->getProperties()["capRadius"];
+        theme.setView (ViewId::Simple);
+        tickView (16.7);
+        textChecks ("U24 Simple:");
+        setFontStretchForTesting (1.12f);
+        textChecks ("U24 Simple, font 12 % wider:");
+        setFontStretchForTesting (1.0f);
+        textChecks ("U24 Simple, at its width again:");
+        clickAreas ("U24 Simple:");
+        for (int k : { (int) kWidthKnob, (int) kAttackKnob, (int) kOutputKnob })
+        {
+            auto& kn = *view->knobs[k];
+            const String id = knobSpec (k).paramID, nm = "U24 Simple, " + knobSpec (k).caption;
+            const float larger = (float) kn.getProperties()["capRadius"] / fullRadius[k];
+            check1 (nm + ": " + String (larger, 2) + " times as large as in Full", larger >= 1.15f && larger <= 1.5f);
+            fakeMs += 1000;
+            param (id)->setValueNotifyingHost (0.3f);
+            dragRaw (kn, centreOf (kn), centreOf (kn) + Point<float> (0.0f, -40.0f));
+            check (nm + ": a drag of 40 px turns it as far as in Full", param (id)->getValue() - 0.3f, 0.16f, 0.007f);
+            fakeMs += 1000;
+            const float was = param (id)->getValue();
+            wheelRaw (kn, 0.5f);
+            const float up = param (id)->getValue();
+            wheelRaw (kn, -0.5f);
+            check1 (nm + ": the wheel turns it up and back", up > was + 0.001f && std::abs (param (id)->getValue() - was) < 0.006f);
+            fakeMs += 1000;
+            kn.mouseDoubleClick (mk (kn, centreOf (kn), centreOf (kn), 2, false, left));
+            check (nm + ": double-click = the default", param (id)->getValue(), param (id)->getDefaultValue(), 1.0e-4f);
+            typeInto (*view->wells[k], "-2.5");
+            check (nm + ": typed -2.5", get (id), -2.5f, 1.0e-4f);
+            setP (id, 5.0f);            // the host moves it
+            checkText (nm + ": the host's +5 dB is shown", view->wells[k]->getText(), "+5.0 dB");
+            check (nm + ": ... and the pointer stands there (degrees)", deg (kn.getPointerAngle() - 2.0f * MathConstants<float>::pi), deg (knobAngle (k, 5.0f)), 0.1f);
+            setP (id, 0.0f);
+        }
+        clickRaw (*view->inLever, view->inLever->leverCentre());
+        check1 ("U24 Simple, IN: a click bypasses, the lever is down", get (pid::bypass) > 0.5f && ! view->inLever->isUp());
+        clickRaw (*view->inLever, view->inLever->leverCentre());
+        check1 ("U24 ... another one: in again", get (pid::bypass) < 0.5f && view->inLever->isUp());
+        setP (pid::width, 6.0f);
+        setP (pid::attack, 9.0f);
+        runAudio (3.0);
+        fakeMs += 1000;
+        view->matchButton.onClick();
+        check1 ("U24 Simple, MATCH turns OUTPUT (" + view->wells[kOutputKnob]->getText() + ") against LOUDNESS (" + view->loudness.getText() + ")",
+                std::abs (get (pid::output) + view->loudness.getText().getFloatValue()) < 0.25f && get (pid::output) < -0.5f);
+        view->undoButton.onClick();
+        check ("U24 ... and Undo takes it back", get (pid::output), 0.0f, 0.0f);
+        // over 0 dBFS: the lamp and the word
+        for (auto v : { ViewId::Simple, ViewId::Full })
+        {
+            theme.setView (v);
+            for (int k = 0; k < 300; ++k)
+                tickView (16.7);
+            const bool dark = view->overLamp.getBrightness() == 0.0f && view->overWord.getBrightness() == 0.0f;
+            proc->outPeak.store (1.2f);
+            proc->blockCount.fetch_add (1);
+            for (int k = 0; k < 30; ++k)
+                tickView (16.7);
+            const auto lit = snapshot (view->overWord);
+            const auto ground = lit.getPixelAt (3, lit.getHeight() / 2);
+            check1 (String ("U24 ") + viewName (v) + ", over 0 dBFS: OVER lights up with its lamp, the word on red", dark && view->overLamp.getBrightness() == 1.0f
+                        && view->overWord.getBrightness() == 1.0f && measure::contrast (ground, pal().alarm) < 1.02f && view->overWord.isVisible());
+        }
+        theme.setView (ViewId::Simple);
+        // nothing is redrawn at rest here either
+        for (int k = 0; k < 300; ++k)
+            tickView (16.7);
+        const int still = getRedrawCount();
+        for (int k = 0; k < 100; ++k)
+            tickView (16.7);
+        check ("U14 Simple at rest: redraws of moving parts in 100 ticks", (float) (getRedrawCount() - still), 0.0f, 0.0f);
+        // and while sound plays the same parts are, as often as in Full
+        int played[2] {};
+        for (auto v : { ViewId::Simple, ViewId::Full })
+        {
+            theme.setView (v);
+            runAudio (0.5);
+            audioPos = 0;
+            const int from = getRedrawCount();
+            runAudio (1.0);
+            played[(int) v] = getRedrawCount() - from;
+        }
+        check1 ("U14 one second of sound: " + String (played[0]) + " redraws of moving parts in Simple, " + String (played[1]) + " in Full", std::abs (played[0] - played[1]) <= played[1] / 10);
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+    }
+
+    // ================================================================ U25 Simple says what was changed in Full
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        theme.setView (ViewId::Simple);
+        struct S { const char* what; std::vector<std::pair<String, float>> set; const char* button; const char* list; };
+        const std::vector<S> cases {
+            { "everything at its default", {}, "Full", "" },
+            { "WIDTH, ATTACK, OUTPUT and Bypass, which Simple shows", { { pid::width, 5.0f }, { pid::attack, 5.0f }, { pid::output, -3.0f }, { pid::bypass, 1.0f } }, "Full", "" },
+            { "SPACE", { { pid::space, 3.0f } }, "Full (1)", "SPACE +3.0 dB" },
+            { "SHUFFLE while SPACE is 0", { { pid::shuffle, 300.0f } }, "Full", "" },
+            { "SHUFFLE with SPACE", { { pid::shuffle, 300.0f }, { pid::space, -2.0f } }, "Full (2)", "SPACE -2.0 dB, SHUFFLE 300 Hz" },
+            { "LOW MONO", { { pid::lowMono, 2.0f } }, "Full (1)", "LOW MONO 100 Hz" },
+            { "LENGTH and FOCUS while ATTACK is 0", { { pid::length, 60.0f }, { pid::focus, -30.0f } }, "Full", "" },
+            { "LENGTH with ATTACK", { { pid::length, 60.0f }, { pid::attack, 4.0f } }, "Full (1)", "LENGTH 60 ms" },
+            { "FOCUS with ATTACK", { { pid::focus, -30.0f }, { pid::attack, -4.0f } }, "Full (1)", "FOCUS Low 30" },
+            { "DRIVE", { { pid::drive, 25.0f } }, "Full (1)", "DRIVE 25 %" },
+            { "MONO", { { pid::listen, 1.0f } }, "Full (1)", "LISTEN MONO" },
+            { "SIDE", { { pid::listen, 2.0f } }, "Full (1)", "LISTEN SIDE" },
+            { "three of them", { { pid::space, 3.0f }, { pid::lowMono, 2.0f }, { pid::drive, 25.0f } }, "Full (3)", "SPACE +3.0 dB, LOW MONO 100 Hz, DRIVE 25 %" },
+            { "all of them", { { pid::attack, 12.0f }, { pid::space, -9.0f }, { pid::shuffle, 1500.0f }, { pid::lowMono, 4.0f }, { pid::length, 100.0f }, { pid::focus, 100.0f }, { pid::drive, 100.0f }, { pid::listen, 1.0f } },
+              "Full (7)", "SPACE -9.0 dB, SHUFFLE 1500 Hz, LOW MONO 160 Hz, LENGTH 100 ms, FOCUS High 100, DRIVE 100 %, LISTEN MONO" } };
+        for (const auto& c : cases)
+        {
+            for (auto* p : proc->getParameters())
+                p->setValueNotifyingHost (p->getDefaultValue());
+            for (const auto& [id, v] : c.set)
+                setP (id, v);
+            tickView (16.7);
+            checkText (String ("U25 ") + c.what, view->fullButton.getButtonText(), c.button);
+            const auto n = view->hiddenSettings().size();
+            if (n > 0)
+                checkText ("U25 ... its hint lists them", view->hintFor (&view->fullButton), ko (u8"Full에서 바꾼 설정 ") + String (n) + ko (u8"개: ") + c.list);
+            else
+                check1 ("U25 ... its hint says what Full is", view->hintFor (&view->fullButton).startsWith ("Full "));
+            check1 ("U25 ... LISTEN's mark is there only while LISTEN is on", view->listenMark.isVisible() == (get (pid::listen) > 0.5f));
+        }
+        // the longest list has its room; with a wider font it leaves the values out rather than being cut
+        auto room = [&] { return (float) view->hintLabel.getWidth() - textWidth (uiFont (kHintText), view->hintFor (&view->fullButton)); };
+        check1 ("U25 the longest list fits the hint bar (" + String (room(), 0) + " px to spare)", room() >= 0.0f);
+        setFontStretchForTesting (1.12f);
+        view->refreshButtons();
+        checkText ("U25 ... font 12 % wider: the names alone", view->hintFor (&view->fullButton), ko (u8"Full에서 바꾼 설정 7개: SPACE, SHUFFLE, LOW MONO, LENGTH, FOCUS, DRIVE, LISTEN"));
+        check1 ("U25 ... which fit (" + String (room(), 0) + " px to spare)", room() >= 0.0f);
+        setFontStretchForTesting (1.0f);
+        theme.setView (ViewId::Full);
+        checkText ("U25 in Full itself there is nothing to count", view->fullButton.getButtonText(), "Full");
+        check1 ("U25 ... and no mark: LISTEN's own button is lit", ! view->listenMark.isVisible() && view->monoButton.getToggleState());
+        theme.setView (ViewId::Simple);
+        // the mark: what it says, and a click on it
+        for (float which : { 1.0f, 2.0f })
+        {
+            setP (pid::listen, which);
+            tickView (16.7);
+            const auto text = String ("LISTEN: ") + (which == 1.0f ? "MONO" : "SIDE") + ko (u8" — 누르면 끕니다");
+            checkText ("U25 the mark says so", view->listenMark.getButtonText(), text);
+            check1 ("U25 ... in full (" + String (textWidth (uiFont (kValueText, true), text), 0) + " of " + String (view->listenMark.getWidth()) + " px), over the line in the header",
+                    1.12f * textWidth (uiFont (kValueText, true), text) <= (float) view->listenMark.getWidth() - 8.0f && view->listenMark.getBounds().toFloat().contains (engravedInk ("STEREO WIDTH")));
+            const int steps = proc->getHistorySizeForTesting();
+            view->listenMark.onClick();
+            check1 ("U25 ... a click on it: stereo again, no undo step, the mark gone", get (pid::listen) == 0.0f && proc->getHistorySizeForTesting() == steps && ! view->listenMark.isVisible());
+        }
+        // on a mono track what lies on the sides has no effect: not counted, no mark
+        {
+            auto pm = std::make_unique<SensuAudioProcessor>();
+            pm->setPlayConfigDetails (1, 1, sr, block);
+            pm->prepareToPlay (sr, block);
+            for (const auto& [id, v] : cases.back().set)
+                setRaw (*pm, id, v);
+            std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+            auto& vm = dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView();
+            vm.useManualClockForTesting();
+            vm.tick (1000.0);
+            checkText ("U25 all of them on a mono track: only the centre's", vm.hintFor (&vm.fullButton), ko (u8"Full에서 바꾼 설정 3개: LENGTH 100 ms, FOCUS High 100, DRIVE 100 %"));
+            check1 ("U25 ... no mark; WIDTH greyed in Simple as in Full, and its hint says why", ! vm.listenMark.isVisible() && vm.knobs[kWidthKnob]->getAlpha() < 1.0f
+                        && vm.wells[kWidthKnob]->getAlpha() < 1.0f && vm.knobs[kAttackKnob]->getAlpha() == 1.0f && vm.hintFor (vm.knobs[kWidthKnob]).startsWith (ko (u8"모노 트랙에는")));
+            pm->editorBeingDeleted (em.get());
+        }
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+        theme.setView (ViewId::Full);
+    }
+
+    // ================================================================ U26 measured in the picture: how large every text is, how well everything stands out
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        using Pt = Point<float>;
+        // a mono track beside the stereo one: what it does not use is greyed
+        auto pm = std::make_unique<SensuAudioProcessor>();
+        pm->setPlayConfigDetails (1, 1, sr, block);
+        pm->prepareToPlay (sr, block);
+        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+        auto& vm = dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView();
+        vm.useManualClockForTesting();
+        vm.tick (1000.0);
+
+        auto look = [&] (MainView& w, float scale, bool contrasts)
+        {
+            return measure::look ([&] (Graphics& g) { drawFaceplate (g, pal(), panelLayout (w.getShownView())); }, w, scale, contrasts);
+        };
+        // what lies under LISTEN's mark, and under OVER while it is lit, is covered on purpose
+        auto covered = [&] (MainView& w, const measure::Text& t)
+        {
+            for (auto* c : std::initializer_list<Component*> { &w.listenMark, &w.overWord })
+                if (t.owner == nullptr && c->isVisible() && (c != &w.overWord || w.overWord.getBrightness() > 0.0f) && c->getBounds().toFloat().expanded (1.0f).contains (t.ink))
+                    return true;
+            return false;
+        };
+        auto kindOf = [&] (MainView& w, const measure::Text& t) -> String
+        {
+            if (t.owner == nullptr)
+            {
+                for (const auto& r : engraveLog())
+                    if (r.box.expanded (2.0f).contains (t.ink.getCentre()))
+                        return r.group == "caption" || r.group == "lamp" ? "name" : r.group == "words" ? "words" : r.group == "scale" || r.group == "fan" ? "number" : "other";
+                return "other";
+            }
+            if (dynamic_cast<ValueWell*> (t.owner) != nullptr || t.owner == &w.loudness)  return "value";
+            if (t.owner == &w.overWord || (t.owner == &w.matchButton && w.getShownView() == ViewId::Simple)) return "name";
+            return t.owner == &w.hintLabel ? "words" : t.owner == &w.fan ? "number" : "other";
+        };
+        auto faint = [] (const measure::Text& t) { return t.owner != nullptr && (! t.owner->isEnabled() || t.owner->getAlpha() < 1.0f); };
+
+        for (auto v : { ViewId::Simple, ViewId::Full })
+            for (auto t : { ThemeId::Sakura, ThemeId::Dark })
+            {
+                theme.setView (v);
+                theme.setTheme (t);
+                const bool simple = v == ViewId::Simple;
+                const String label = String ("U26 ") + viewName (v) + " " + themeName (t);
+                const auto& at = panelLayout (v);
+                std::map<String, measure::Text> smallest;
+                measure::Text dimmest, dimmestFaint;
+                dimmest.contrast = dimmestFaint.contrast = 99.0f;
+                int texts = 0, small = 0, dim = 0, thin = 0;
+                auto judge = [&] (MainView& w, const char* when)
+                {
+                    const auto pic = look (w, 2.0f, true);
+                    for (const auto& q : pic.texts)
+                    {
+                        if (covered (w, q))
+                            continue;
+                        ++texts;
+                        const auto kind = kindOf (w, q);
+                        // the sizes a web page would call 18, 15 ... px, at 100 %: the letters' square, not JUCE's height (a third more)
+                        const float least = kind == "name" || kind == "value" ? (simple ? 18.0f : 14.0f) : kind == "words" ? 15.0f : simple ? 14.0f : 13.0f;
+                        if (smallest.count (kind) == 0 || q.em < smallest[kind].em)
+                            smallest[kind] = q;
+                        const bool isFaint = faint (q);
+                        auto& d = isFaint ? dimmestFaint : dimmest;
+                        if (q.contrast < d.contrast)
+                            d = q;
+                        auto tell = [&] (const String& what) { say ("    " + String (when) + ": '" + q.text + "' (" + kind + ", " + String (q.em, 1) + " px, " + String (q.contrast, 2) + " : 1) " + what); };
+                        if (q.em < least - 0.01f)                                       { ++small; tell ("under " + String (least, 0) + " px"); }
+                        if (q.contrast < (isFaint ? 3.0f : 4.5f))                       { ++dim; tell ("too faint"); }
+                        if ((kind == "name" || kind == "value") && ! q.bold)            { ++thin; tell ("not bold"); }
+                    }
+                    return pic;
+                };
+                // music plays: WIDTH and ATTACK up, three settings from Full
+                for (auto* p : proc->getParameters())
+                    p->setValueNotifyingHost (p->getDefaultValue());
+                for (const auto& [id, x] : std::initializer_list<std::pair<String, float>> { { pid::width, 5.0f }, { pid::attack, 9.0f }, { pid::space, 3.0f }, { pid::lowMono, 2.0f }, { pid::drive, 25.0f } })
+                    setP (id, x);
+                audioGain = 0.6f;
+                runAudio (2.6);
+                for (int k = 0; k < 200 && std::abs (view->attackRing.getShownDb()) < 6.0f; ++k)
+                    runAudio (0.011);
+                const auto pic = judge (*view, "playing");
+
+                // the shapes that say something: each against what it lies on
+                std::vector<std::pair<String, float>> shapes;
+                auto median = [] (std::vector<float> x) { std::sort (x.begin(), x.end()); return x[x.size() / 2]; };
+                for (int k = 0; k < kNumKnobs; ++k)
+                    if (at.knobs[k].shown)
+                    {
+                        const auto c = at.knobs[k].centre;
+                        const float R = view->knobs[k]->getProperties()["capRadius"], a = view->knobs[k]->getPointerAngle();
+                        shapes.push_back ({ knobSpec (k).caption + "'s pointer", jmin (pic.between (polar (c, 0.62f * R, a), polar (c, 0.62f * R, a + 0.4f)),
+                                                                                       pic.between (polar (c, 0.62f * R, a), polar (c, 0.62f * R, a - 0.4f)),
+                                                                                       pic.between (polar (c, 0.88f * R, a), polar (c, 0.88f * R, a + 0.3f))) });
+                        const float r = (knobSpec (k).scaleRadius() + 4.0f) * at.knobs[k].size, mark = knobAngle (k, knobSpec (k).labels[1].first);
+                        shapes.push_back ({ knobSpec (k).caption + "'s scale", pic.between (polar (c, r, mark), polar (c, r, mark + 0.07f)) });
+                    }
+                if (at.knobs[kNumKnobs].shown)
+                {
+                    const auto c = lowMonoCentre(), dot = view->lowMono->dotCentre (view->lowMono->getIndex()) + view->lowMono->getPosition().toFloat();
+                    shapes.push_back ({ "LOW MONO's lit dot", pic.between (dot, dot + (dot - c) * (9.0f / dot.getDistanceFrom (c))) });
+                }
+                {
+                    const auto& q = at.knobs[kAttackKnob];
+                    const float r = geo::kRingR * q.size, end = view->attackRing.getShownDb();
+                    shapes.push_back ({ "the ring around ATTACK on its track", pic.between (polar (q.centre, r, knobAngle (kAttackKnob, 0.5f * end)), polar (q.centre, r, knobAngle (kAttackKnob, -6.0f))) });
+                }
+                {
+                    const auto bar = at.correlation;
+                    const float x = bar.getCentreX() + 0.5f * (bar.getWidth() - 6.0f) * view->correlation.getValue(), y = bar.getCentreY();
+                    shapes.push_back ({ "the correlation's marker on its bar", jmin (pic.between ({ x, y }, { x - 7.0f * at.correlationSize, y }), pic.between ({ x, y }, { x + 7.0f * at.correlationSize, y })) });
+                    shapes.push_back ({ "the marker on the red part", measure::contrast (pal().barMark, pal().barRed) });
+                    shapes.push_back ({ "the part under 0", pic.between ({ bar.getX() + 0.25f * bar.getWidth(), y }, { bar.getX() + 0.58f * bar.getWidth(), y }) });
+                }
+                {
+                    const auto& f = at.fan;
+                    std::vector<float> in, out, marks;
+                    const float half = rad (view->fan.getWidthAfter()), before = rad (view->fan.getWidthBefore());
+                    // a line across: the strongest of a few places on it, against a place beside it
+                    auto across = [&] (float r, float angle, float reach, float beside)
+                    {
+                        float most = 1.0f;
+                        const auto base = polar (f.pivot, r, angle + beside / r);
+                        for (float d = -reach; d <= reach; d += 0.5f)
+                            most = jmax (most, pic.between (polar (f.pivot, r, angle + d / r), base));
+                        return most;
+                    };
+                    for (float r = 0.5f * f.radius; r < 0.95f * f.radius; r += 2.0f)
+                    {
+                        in.push_back (across (r, half, 1.5f, -6.0f));
+                        out.push_back (across (r, half, 1.5f, 6.0f));
+                        marks.push_back (across (r, before, 1.0f, 5.0f));
+                    }
+                    std::sort (marks.begin(), marks.end());
+                    shapes.push_back ({ "the fan's edge on its leaf", median (in) });
+                    shapes.push_back ({ "the fan's edge on the glass", median (out) });
+                    shapes.push_back ({ "the dashes of the width before", marks[marks.size() * 3 / 4] });
+                    float dots = 1.0f;                                                   // the newest dots, beside the fan
+                    const auto glass = pic.at (polar (f.pivot, 0.8f * f.radius, rad (62.0f)));
+                    for (float a = half + 0.12f; a < rad (80.0f); a += 0.01f)
+                        for (float r = 0.15f * f.radius; r < 0.7f * f.radius; r += 0.75f)
+                            dots = jmax (dots, measure::contrast (pic.at (polar (f.pivot, r, a)), glass));
+                    shapes.push_back ({ "the dots on the glass", dots });
+                }
+                {
+                    const auto& on = simple ? view->simpleButton : view->fullButton;
+                    const auto& off = simple ? view->fullButton : view->simpleButton;
+                    shapes.push_back ({ "the lit half of the switch, its edge", pic.between ({ (float) on.getBounds().getCentreX(), (float) on.getY() + 1.0f }, { (float) off.getBounds().getCentreX(), (float) off.getY() + 5.0f }) });
+                }
+                for (auto lamp : { std::pair<const char*, Colour> { "IN's lamp, on against off", pal().lampOn }, { "OVER's lamp, on against off", pal().lampRedOn } })
+                {
+                    Colour seen[2];
+                    for (int on = 0; on < 2; ++on)
+                    {
+                        Image img (SoftwareImageType().create (Image::RGB, 60, 60, true));
+                        {
+                            Graphics g (img);
+                            g.fillAll (pal().plateBottom);
+                            drawLamp (g, pal(), { 30.0f, 30.0f }, 14.0f, (float) on, lamp.second);
+                        }
+                        seen[on] = img.getPixelAt (30, 33);
+                    }
+                    shapes.push_back ({ lamp.first, measure::contrast (seen[0], seen[1]) });
+                }
+                int weak = 0;
+                std::pair<String, float> weakest { String(), 99.0f };
+                for (const auto& s : shapes)
+                {
+                    if (s.second < weakest.second)
+                        weakest = s;
+                    if (s.second < 3.0f)
+                    {
+                        ++weak;
+                        say ("    " + s.first + ": " + String (s.second, 2) + " : 1");
+                    }
+                }
+
+                // LISTEN on, over 0 dBFS; bypassed; nothing playing; a mono track
+                setP (pid::listen, 1.0f);
+                proc->outPeak.store (1.2f);
+                proc->blockCount.fetch_add (1);
+                for (int k = 0; k < 20; ++k)
+                    tickView (11.0);
+                (void) judge (*view, "LISTEN on, over");
+                setP (pid::listen, 0.0f);
+                setP (pid::bypass, 1.0f);
+                runAudio (2.6);
+                (void) judge (*view, "bypassed");
+                setP (pid::bypass, 0.0f);
+                for (int k = 0; k < 300; ++k)
+                    tickView (16.7);
+                (void) judge (*view, "at rest");
+                vm.tick (2000.0);
+                (void) judge (vm, "mono track");
+
+                String sizes;
+                for (const auto& [kind, q] : smallest)
+                    sizes << (sizes.isEmpty() ? "" : ", ") << kind << " " << String (q.em, 1) << " (" << String (q.height, 1) << ") '" << q.text << "'";
+                say ("  measured, " + label.substring (4) + ": smallest text in px (JUCE's height): " + sizes);
+                check1 (label + ": every text large enough (" + String (texts) + " texts in five states, too small: " + String (small) + ", names and values not bold: " + String (thin) + ")", small == 0 && thin == 0);
+                check1 (label + ": every text stands out, the least '" + dimmest.text + "' with " + String (dimmest.contrast, 2) + " : 1 (4.5 wanted); switched off '" + dimmestFaint.text + "' "
+                            + String (dimmestFaint.contrast, 2) + " (3 wanted)", dim == 0 && dimmestFaint.contrast < 90.0f);
+                check1 (label + ": every shape that says something stands out, the least " + weakest.first + " with " + String (weakest.second, 2) + " : 1 (3 wanted, " + String ((int) shapes.size()) + " measured)", weak == 0);
+            }
+
+        // the settings menu: its lines as the look-and-feel draws them (a line that cannot be chosen: the version)
+        for (auto t : { ThemeId::Sakura, ThemeId::Dark })
+        {
+            theme.setTheme (t);
+            Component page;
+            page.setSize (240, 400);
+            page.setLookAndFeel (&view->getLookAndFeel());
+            int lines = 0, bad = 0;
+            const auto pic = measure::look ([&] (Graphics& g)
+            {
+                auto& lf = view->getLookAndFeel();
+                g.fillAll (lf.findColour (PopupMenu::backgroundColourId));
+                int y = 0;
+                auto menu = view->createSettingsMenu();
+                for (PopupMenu::MenuItemIterator it (menu); it.next();)
+                {
+                    const auto& item = it.getItem();
+                    const Rectangle<int> area (0, y, 240, 32);
+                    if (item.isSectionHeader)
+                        lf.drawPopupMenuSectionHeader (g, area, item.text);
+                    else
+                        lf.drawPopupMenuItem (g, area, item.isSeparator, item.isEnabled, false, item.isTicked, false, item.text, {}, nullptr, nullptr);
+                    y += item.isSeparator ? 8 : 32;
+                }
+            }, page, 2.0f);
+            for (const auto& q : pic.texts)
+            {
+                ++lines;
+                const bool version = q.text.startsWith ("Sensu");
+                if (q.em < 14.0f || q.contrast < (version ? 3.0f : 4.5f))
+                {
+                    ++bad;
+                    say ("    menu line '" + q.text + "': " + String (q.em, 1) + " px, " + String (q.contrast, 2) + " : 1");
+                }
+            }
+            page.setLookAndFeel (nullptr);
+            check1 (String ("U26 ") + themeName (t) + ": the settings menu's lines are large enough and stand out (" + String (lines) + ")", bad == 0 && lines >= 10);
+        }
+        theme.setTheme (ThemeId::Sakura);
+
+        // no text over another one, none cut off, at every UI scale
+        for (auto v : { ViewId::Simple, ViewId::Full })
+        {
+            theme.setView (v);
+            setP (pid::space, 3.0f);
+            runAudio (0.6);
+            int bad = 0, looked = 0;
+            for (float s : kScales)
+                for (int state = 0; state < 2; ++state)
+                {
+                    setP (pid::listen, (float) state);
+                    tickView (16.7);
+                    const auto pic = look (*view, s, false);
+                    std::vector<measure::Text> texts;
+                    for (const auto& t : pic.texts)
+                        if (! covered (*view, t))
+                            texts.push_back (t);
+                    looked += (int) texts.size();
+                    for (size_t i = 0; i < texts.size(); ++i)
+                    {
+                        const auto& t = texts[i];
+                        const auto room = t.owner != nullptr ? t.owner->getBounds().toFloat() : Rectangle<float> (geo::kEar, 0.0f, (float) geo::kWidth - 2.0f * geo::kEar, geo::kHintTop);
+                        if (! room.expanded (0.5f).contains (t.ink))
+                        {
+                            ++bad;
+                            say ("    " + String (roundToInt (100.0f * s)) + " %: '" + t.text + "' at " + t.ink.toString() + " reaches past " + room.toString());
+                        }
+                        for (size_t j = i + 1; j < texts.size(); ++j)
+                            if (t.ink.expanded (1.0f).intersects (texts[j].ink))
+                            {
+                                ++bad;
+                                say ("    " + String (roundToInt (100.0f * s)) + " %: '" + t.text + "' over '" + texts[j].text + "'");
+                            }
+                    }
+                }
+            check1 (String ("U26 ") + viewName (v) + ", all five UI scales: no text over another one, none cut off (" + String (looked) + " texts)", bad == 0 && looked > 100);
+        }
+        pm->editorBeingDeleted (em.get());
+        em.reset();
+        audioGain = 1.0f;
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+        theme.setTheme (ThemeId::Sakura);
+        theme.setView (ViewId::Full);
+        look (*view, 1.0f, false);          // (the lettering's list is the Full view's again)
+    }
+
     // ================================================================ U28 nothing of a knob is cut off, its shadow included
     for (auto v : { ViewId::Full, ViewId::Simple })
     {
@@ -1905,10 +2570,13 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (auto* p : proc->getParameters())
             p->setValueNotifyingHost (p->getDefaultValue());
         setP (pid::width, 4.0f);
-        setP (pid::space, 3.0f);
-        setP (pid::lowMono, 2.0f);
         setP (pid::attack, 6.0f);
-        setP (pid::drive, 25.0f);
+        auto setFull = [&] (bool on)      // three settings that only Full shows
+        {
+            setP (pid::space, on ? 3.0f : 0.0f);
+            setP (pid::lowMono, on ? 2.0f : 0.0f);
+            setP (pid::drive, on ? 25.0f : 0.0f);
+        };
         audioGain = 0.7f;                 // (OVER stays dark)
         auto picture = [&] (const String& suffix)
         {
@@ -1926,6 +2594,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             {
                 theme.setView (v);
                 theme.setTheme (t);
+                setFull (v == ViewId::Full);
                 play();
                 for (float s : { 1.0f, 2.0f, 0.75f })
                 {
@@ -1934,12 +2603,24 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 }
                 theme.setScale (1.0f);
             }
-        // Simple in its other states: LISTEN on and over 0 dBFS, bypassed, nothing playing
+        // Simple in its other states: settings changed in Full (the hint bar as with the mouse over the switch), LISTEN on and
+        // over 0 dBFS, bypassed, nothing playing, a value being typed, a mono track
         theme.setView (ViewId::Simple);
+        setFull (true);
+        auto pm = std::make_unique<SensuAudioProcessor>();
+        pm->setPlayConfigDetails (1, 1, sr, block);
+        pm->prepareToPlay (sr, block);
+        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+        dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView().useManualClockForTesting();
+        dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView().tick (1000.0);
         for (auto t : { ThemeId::Sakura, ThemeId::Dark })
         {
             const String suffix (t == ThemeId::Dark ? "_dark" : "");
             theme.setTheme (t);
+            audioGain = 0.7f;
+            play();
+            view->hintLabel.setText (view->hintFor (&view->fullButton), dontSendNotification);
+            picture ("simple_count" + suffix);
             audioGain = 1.0f;
             setP (pid::listen, 1.0f);
             setP (pid::output, 6.0f);
@@ -1953,8 +2634,15 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             setP (pid::bypass, 0.0f);
             for (int k = 0; k < 300; ++k)
                 tickView (16.7);
+            view->wells[kAttackKnob]->showEditor();
             picture ("simple_rest" + suffix);
+            view->wells[kAttackKnob]->hideEditor (true);
+            const File f = File::getCurrentWorkingDirectory().getChildFile (prefix + "_simple_mono" + suffix + ".png");
+            check1 ("U19 picture " + f.getFileName() + " written", savePng (snapshot (*em), f));
         }
+        pm->editorBeingDeleted (em.get());
+        em.reset();
+        audioGain = 1.0f;
         theme.setTheme (ThemeId::Sakura);
         theme.setView (ViewId::Full);
     }
