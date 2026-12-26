@@ -174,7 +174,7 @@ inline Picture look (const std::function<void (juce::Graphics&)>& panel, juce::C
     {
         const auto& run = runs[i];
         const auto start = run.positions.front().transformedBy (run.whole()), end = run.positions.back().transformedBy (run.whole());
-        const float h = run.font.getHeight() * run.whole().getScaleFactor();
+        const float h = run.font.getHeight() * std::sqrt (std::abs (run.whole().getDeterminant()));
         // an engraved text is drawn twice: first its lit edge, a fraction of a pixel away
         if (i + 1 < runs.size() && runs[i + 1].glyphs == run.glyphs && runs[i + 1].owner == run.owner
             && runs[i + 1].positions.front().transformedBy (runs[i + 1].whole()).getDistanceFrom (start) < 2.0f * scale)

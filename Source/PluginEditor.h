@@ -75,6 +75,7 @@ private:
     float plateScale = 0.0f;
     ThemeId plateTheme = ThemeId::Sakura;
     ViewId plateView = ViewId::Simple, shownView = ViewId::Simple;
+    juce::StringArray listed { "-" };             // the settings Full's hint names now (at first: not written yet)
 
     ScopeReading reading;
     juce::uint32 lastBlocks = 0;

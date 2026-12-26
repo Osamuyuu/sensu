@@ -2212,7 +2212,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         auto room = [&] { return (float) view->hintLabel.getWidth() - textWidth (uiFont (kHintText), view->hintFor (&view->fullButton)); };
         check1 ("U25 the longest list fits the hint bar (" + String (room(), 0) + " px to spare)", room() >= 0.0f);
         setFontStretchForTesting (1.12f);
-        view->refreshButtons();
+        setP (pid::space, -8.9f);           // (the text is laid out anew when the list changes)
+        tickView (16.7);
         checkText ("U25 ... font 12 % wider: the names alone", view->hintFor (&view->fullButton), ko (u8"Full에서 바꾼 설정 7개: SPACE, SHUFFLE, LOW MONO, LENGTH, FOCUS, DRIVE, LISTEN"));
         check1 ("U25 ... which fit (" + String (room(), 0) + " px to spare)", room() >= 0.0f);
         setFontStretchForTesting (1.0f);
@@ -2257,7 +2258,6 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     // ================================================================ U26 measured in the picture: how large every text is, how well everything stands out
     {
         auto& theme = *SharedResourcePointer<ThemeManager>();
-        using Pt = Point<float>;
         // a mono track beside the stereo one: what it does not use is greyed
         auto pm = std::make_unique<SensuAudioProcessor>();
         pm->setPlayConfigDetails (1, 1, sr, block);
