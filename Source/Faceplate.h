@@ -113,6 +113,8 @@ struct PanelLayout
     bool simple() const noexcept { return view == ViewId::Simple; }
 };
 const PanelLayout& panelLayout (ViewId);
+/** The lettering of the controls' names. */
+juce::Font nameFont (float height, float spacing = 0.05f);
 /** The line of text in the header; LISTEN's mark lies over it (Simple). */
 juce::Rectangle<float> subtitleBox();
 

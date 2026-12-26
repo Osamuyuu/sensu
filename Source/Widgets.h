@@ -192,7 +192,8 @@ class LitWord : public juce::Component
 public:
     explicit LitWord (juce::String word) : text (std::move (word)) { setInterceptsMouseClicks (true, false); }
     void paint (juce::Graphics&) override;
-    void setTextSize (float height) { textSize = height; repaint(); }
+    /** Over the engraved word: its box, its lettering. */
+    void setPlace (juce::Rectangle<float> word, bool centred, float height);
     void setBrightness (float);
     float getBrightness() const noexcept { return brightness; }
 

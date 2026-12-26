@@ -43,7 +43,6 @@ namespace
     }
 
     juce::Font scaleFont (float height = kScaleText) { return uiFont (height, true); }
-    juce::Font nameFont (float height, float spacing = 0.05f) { return uiFont (height, true).withExtraKerningFactor (spacing); }
 
     Rect labelBox (Pt c, float angle, const juce::String& text, float clear, float height = kScaleText)
     {
@@ -99,7 +98,7 @@ namespace
         at.side = across (geo::kListenX, geo::kSideY, geo::kListenW, geo::kButtonH);
         at.listenName = captionBox ({ geo::kListenX, geo::kSmallY }, false);
         at.over = { geo::kOverX, geo::kOverY };
-        at.overName = { geo::kOverX + 13.0f, geo::kOverY - 10.0f, 52.0f, 20.0f };
+        at.overName = { geo::kOverX + 14.0f, geo::kOverY - 10.0f, 64.0f, 20.0f };
         at.lever = { geo::kInX, geo::kLeverY };
         at.inLamp = { geo::kInLampX, geo::kLeverY };
         at.inName = across (geo::kInX, geo::kSmallY + geo::kSmallCaptionDy, 52.0f, geo::kCaptionH);
@@ -175,6 +174,8 @@ namespace
         return at;
     }
 }
+
+juce::Font nameFont (float height, float spacing) { return uiFont (height, true).withExtraKerningFactor (spacing); }
 
 const PanelLayout& panelLayout (ViewId view)
 {
@@ -719,7 +720,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p, const PanelLayout& at)
             engrave (g, p, "LISTEN", at.listenName, f, J::centred, p.ink, "caption");
         engrave (g, p, "LOUDNESS", at.loudnessName, f, J::centred, p.ink, "caption");
         solid (at.loudness, false, "well");
-        engrave (g, p, "OVER", at.overName, at.simple() ? f : scaleFont(), at.simple() ? J::centred : J::centredLeft, p.ink, "lamp");
+        engrave (g, p, "OVER", at.overName, f, at.simple() ? J::centred : J::centredLeft, p.ink, "lamp");
         solid (circle (at.over, at.overLampR + 2.0f), true, "lamp");
         engrave (g, p, "IN", at.inName, f, J::centred, p.ink, "caption");
         const float s = at.leverSize;

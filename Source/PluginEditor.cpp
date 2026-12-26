@@ -175,11 +175,7 @@ void MainView::layout()
     loudness.setTextSize (at.valueText);
     loudness.setBounds (box (at.loudness));
     overLamp.setPlace (at.over, at.overLampR);
-    {   // over the engraved word, a little larger
-        const float size = full ? kScaleText : at.nameText, w = textWidth (uiFont (size, true), "OVER") + 14.0f;
-        overWord.setTextSize (size);
-        overWord.setBounds (box (full ? at.overName.withX (at.overName.getX() - 3.0f).withWidth (w - 6.0f) : at.overName.withSizeKeepingCentre (w, at.overName.getHeight())));
-    }
+    overWord.setPlace (at.overName, at.simple(), at.nameText);
     matchButton.getProperties().set ("textSize", full ? kButtonText : at.nameText);
     matchButton.setBounds (box (at.match));
     for (auto* b : { &monoButton, &sideButton, &aButton, &bButton, &copyButton })

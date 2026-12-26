@@ -536,6 +536,13 @@ void Lamp::paint (juce::Graphics& g)
     drawLamp (g, pal(), getLocalBounds().toFloat().getCentre(), radius, brightness, pal().lampRedOn);
 }
 
+void LitWord::setPlace (juce::Rectangle<float> word, bool centred, float height)
+{
+    textSize = height;
+    const float w = textWidth (nameFont (height), text) + 10.0f;
+    setBounds ((centred ? word.withSizeKeepingCentre (w, word.getHeight()) : word.withX (word.getX() - 5.0f).withWidth (w)).toNearestInt());
+}
+
 void LitWord::setBrightness (float b)
 {
     if (b != brightness)
@@ -553,7 +560,7 @@ void LitWord::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat();
     g.setColour (p.alarm.withMultipliedAlpha (brightness));
     g.fillRoundedRectangle (r, 4.0f);
-    g.setFont (uiFont (textSize, true));
+    g.setFont (nameFont (textSize));
     g.setColour (p.alarmText.withMultipliedAlpha (brightness));
     g.drawText (text, r, juce::Justification::centred, false);
 }
