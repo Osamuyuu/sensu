@@ -270,7 +270,7 @@ void MainView::refreshButtons()
     {
         const auto start = ko (u8"Full에서 바꾼 설정 ") + juce::String (hidden.size()) + ko (u8"개: ");
         text = start + hidden.joinIntoString (", ");
-        if (textWidth (hintLabel.getFont(), text) > (float) hintLabel.getWidth() - 4.0f)
+        if (textWidth (uiFont (kHintText), text) > (float) hintLabel.getWidth())
             text = start + hiddenSettings (false).joinIntoString (", ");
     }
     setHint (fullButton, text);
