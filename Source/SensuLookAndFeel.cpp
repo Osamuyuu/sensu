@@ -106,4 +106,15 @@ juce::Font SensuLookAndFeel::getTextButtonFont (juce::TextButton& b, int) { retu
 juce::Font SensuLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font SensuLookAndFeel::getPopupMenuFont() { return uiFont (kButtonText); }
 
+// JUCE draws a line that cannot be chosen (the version) at half its colour: too faint to read on the light menu
+void SensuLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,
+                                          bool isTicked, bool hasSubMenu, const juce::String& text, const juce::String& shortcutKeyText,
+                                          const juce::Drawable* icon, const juce::Colour* textColour)
+{
+    const auto faint = findColour (juce::PopupMenu::textColourId).withMultipliedAlpha (kOffAlpha);
+    const bool off = ! isActive && ! isSeparator;
+    LookAndFeel_V4::drawPopupMenuItem (g, area, isSeparator, isActive || off, isHighlighted && ! off, isTicked, hasSubMenu, text, shortcutKeyText,
+                                       icon, off ? &faint : textColour);
+}
+
 } // namespace sensu

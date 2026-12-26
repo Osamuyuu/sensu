@@ -51,7 +51,7 @@ namespace
         p.pointer = c (0xffb32654);
         p.pointerEdge = c (0xfff7d3de);
         p.gloss = 0.65f;
-        p.lampOff = c (0xff5a303c);
+        p.lampOff = c (0xff4a2430);
         p.lampOn = c (0xffff8fb0);
         p.lampRedOn = c (0xffff4452);
         p.bezel = c (0xff5b3b47);
@@ -118,7 +118,7 @@ namespace
         p.pointer = c (0xffffdf97);
         p.pointerEdge = c (0xff3a2a0c);
         p.gloss = 0.16f;
-        p.lampOff = c (0xff4a3a22);
+        p.lampOff = c (0xff3a2c18);
         p.lampOn = c (0xfff2b84b);
         p.lampRedOn = c (0xffff4f4f);
         p.bezel = c (0xff060608);
