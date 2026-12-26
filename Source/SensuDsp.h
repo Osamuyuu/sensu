@@ -7,14 +7,17 @@
 //   mid  = (L + R) / 2:  three bands that add up to the mid again; each is raised at the onsets that lie in the centre
 //                        -> DRIVE (4x oversampled; only what it adds passes through the oversampling's filters)
 //   side = (L - R) / 2:  SPACE and LOW MONO (linear phase), WIDTH; onsets that come from a place between the centre and
-//                        a side are raised here by as much as in the mid, so that they stay where they are
+//                        a side are raised here by as much as in the mid, so that they stay where they are: what is raised
+//                        is the side as SPACE and LOW MONO leave it
 //
 // Every filter has linear phase and everything is late by the same number of samples (the latency), so nothing turns the
 // phase of the sides against the centre's. WIDTH, SPACE and LOW MONO do not touch L + R at all. With every control at its
 // middle the output is the delayed input, bit for bit.
 
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -213,7 +216,7 @@ struct DriveCurve
 };
 
 //==============================================================================
-/** The side's filters for one setting of SHUFFLE and LOW MONO. All three low-passes have linear phase and end up late by
+/** The side's filters for one setting of SHUFFLE and LOW MONO. All the low-passes have linear phase and end up late by
     the engine's latency. */
 struct SideFilters
 {
@@ -221,8 +224,9 @@ struct SideFilters
     /** New settings, as if the filters had been running with them all along: they are run over the side's past. */
     void set (double shuffleHz, int lowMono, const History& side) noexcept;
     void clear() noexcept;
-    /** The side with the shelf (its gain minus one) and the high-pass on it. `side`: its newest value is the newest input. */
-    double process (const History& side, double shelfMinusOne) noexcept;
+    /** The side with the shelf (its gain minus one) and the high-pass on it. `side`: its newest value is the newest input.
+        changed: what the two of them have changed in it, taken apart into the onsets' three bands. */
+    double process (const History& side, double shelfMinusOne, double (&changed)[kNumBands]) noexcept;
 
     double shuffleHz = kShuffleDefaultHz;
     int lowMono = 0;
@@ -231,6 +235,7 @@ private:
     double fs = 48000.0;
     int latency = 0;
     SmoothLowpass shelf, low, both;                   // SHUFFLE, LOW MONO, and the two of them in a row
+    SmoothLowpass shelfIn[2], lowIn, bothIn;          // each in a row with the bands' 160 Hz (the shelf also with 2.5 kHz)
 };
 
 /** The onsets of one band. */
@@ -294,8 +299,10 @@ public:
     void processOutput (const double* added, double* const* out, int n) noexcept;
 
     /** How much louder the output (before OUTPUT) is than the input, over the audio since the sound was last changed, at
-        most ten seconds (any thread). seconds: how much audio that rests on. False if there was none. */
+        most ten seconds (any thread). seconds: how much has played since the first of it, pauses and all. False if there was none. */
     bool loudnessChange (double& db, double& seconds) const noexcept;
+    /** True if what loudnessChange() measures is the sound of these settings (any thread). */
+    bool hasPlayed (const EngineSettings&) const noexcept;
 
     // read after a block
     double attackDb = 0.0;                            // the largest gain change at an onset (dB, with its sign)
@@ -310,11 +317,16 @@ public:
     std::atomic<std::uint32_t> hopsWritten { 0 }, hopsValidFrom { 0 };
 
 private:
+    static constexpr std::size_t kSoundValues = 8;
+    /** What the sound depends on: every setting but OUTPUT and the listening switch. */
+    static std::array<double, kSoundValues> soundOf (const EngineSettings&) noexcept;
+
     double fs = 48000.0;
     int latency = 0, blockMax = 512, scopeStep = 1;
     bool isStereo = true;
 
-    History midPast, sidePast, midDone, sharePast, bandPast[2][kNumBands];
+    History midPast, sidePast, midDone, bandPast[2][kNumBands];
+    History shareGain[kNumBands];                     // by how much the onsets raise the side's bands (the gain minus one)
     SmoothLowpass split[2][2];                        // mid / side; 160 Hz / 2.5 kHz
     int splitDelay = 0, splitLate = 0;                // of the 160 Hz filter; how much later the other one gets its input
     OnsetBand onset[kNumBands];
@@ -333,7 +345,8 @@ private:
     Biquad driveHp;                                   // takes the offset away that the curve's asymmetry gives
 
     KWeighting weigh[2][2];
-    double hopSum[2][2] {}, lastSound[8] {};
+    double hopSum[2][2] {};
+    std::atomic<double> lastSound[kSoundValues] {};   // what the sound depended on when it was last changed
     int hopSamples = 4800, hopFill = 0;
     History dry[2];
     int scopeCount = 0;

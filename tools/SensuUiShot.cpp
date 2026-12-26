@@ -149,6 +149,8 @@ static int brandHits (const String& text)
     return n;
 }
 
+static int processorTests();      // at the end of this file
+
 int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -2727,9 +2729,347 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         p->removeListener (&gestures);
     proc->editorBeingDeleted (edOwner.get());
     edOwner.reset();
+    fails += processorTests();
     // the settings the tests saved go with them
     ThemeManager::setSettingsFileForTesting ({});
     check1 ("the temp folder of the tests is gone", testRoot.getFileName().startsWith ("SensuUiShot_") && testRoot.deleteRecursively() && ! testRoot.exists());
     say (fails == 0 ? "UI TESTS: ALL PASS" : "UI TESTS: " + String (fails) + " FAILED");
     return fails == 0 ? 0 : 1;
+}
+
+//==============================================================================
+// What the processor does for the window's buttons and value boxes, tested without a window: Copy in the history, MATCH,
+// LISTEN on a mono track, typed numbers. Returns how many checks have failed.
+static int processorTests()
+{
+    int fails = 0;
+    auto check = [&fails] (const String& what, bool ok, const String& detail = {})
+    {
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + (detail.isEmpty() ? String() : " (" + detail + ")"));
+    };
+    const double sr = 48000.0;
+    const int block = 512;
+    auto make = [&] (int channels)
+    {
+        auto p = std::make_unique<SensuAudioProcessor>();
+        p->setPlayConfigDetails (channels, channels, sr, block);
+        p->setClockForTesting (fakeClock);
+        p->prepareToPlay (sr, block);
+        return p;
+    };
+    auto play = [&] (SensuAudioProcessor& p, const AudioBuffer<float>& sound, double seconds, int from = 0)
+    {
+        AudioBuffer<float> buf (p.getTotalNumOutputChannels(), block);
+        MidiBuffer m;
+        float peak = 0.0f;
+        for (int at = from; at + block <= sound.getNumSamples() && at < from + (int) (seconds * sr); at += block)
+        {
+            for (int c = 0; c < buf.getNumChannels(); ++c)
+                buf.copyFrom (c, 0, sound, c, at, block);
+            p.processBlock (buf, m);
+            peak = jmax (peak, buf.getMagnitude (0, block));
+        }
+        return peak;
+    };
+    auto get = [] (SensuAudioProcessor& p, const String& id) { auto* q = p.apvts.getParameter (id); return q->convertFrom0to1 (q->getValue()); };
+    // one move of a control, as a knob makes it; the clock goes on by `after` ms
+    auto move = [] (SensuAudioProcessor& p, const String& id, float v, uint32 after = 2000)
+    {
+        auto* q = p.apvts.getParameter (id);
+        q->beginChangeGesture();
+        q->setValueNotifyingHost (q->convertTo0to1 (v));
+        q->endChangeGesture();
+        fakeMs += after;
+    };
+    // both slots and which one is active, from the saved state (a slot that is not in use yet has no entry)
+    struct Slots
+    {
+        int active = -1;
+        std::vector<float> v[2];
+        bool operator== (const Slots& o) const
+        {
+            if (active != o.active)
+                return false;
+            for (int k = 0; k < 2; ++k)
+            {
+                if (v[k].size() != o.v[k].size())
+                    return false;
+                for (size_t i = 0; i < v[k].size(); ++i)
+                    if (std::abs (v[k][i] - o.v[k][i]) > 1.0e-3f * jmax (1.0f, std::abs (v[k][i])))
+                        return false;
+            }
+            return true;
+        }
+        float width (int k) const { return v[k].empty() ? -99.0f : v[k][0]; }
+    };
+    auto slotsOf = [] (SensuAudioProcessor& p)
+    {
+        Slots s;
+        MemoryBlock data;
+        p.getStateInformation (data);
+        const auto xml = AudioProcessor::getXmlFromBinary (data.getData(), (int) data.getSize());
+        if (auto* compare = xml != nullptr ? xml->getChildByName ("Compare") : nullptr)
+        {
+            s.active = compare->getIntAttribute ("active", -1);
+            for (auto* slot : compare->getChildWithTagNameIterator ("Slot"))
+                for (const auto& id : { pid::width, pid::space, pid::shuffle, pid::lowMono, pid::attack, pid::length, pid::focus, pid::drive, pid::output })
+                    s.v[slot->getIntAttribute ("index") & 1].push_back ((float) slot->getDoubleAttribute (id));
+        }
+        return s;
+    };
+    // the state as a project has it, without a history: A with WIDTH 3, B with WIDTH -4, A active
+    auto twoSlots = [&]
+    {
+        auto p = make (2);
+        move (*p, pid::width, 3.0f);
+        p->setActiveSlot (1);
+        move (*p, pid::width, -4.0f);
+        p->setActiveSlot (0);
+        MemoryBlock data;
+        p->getStateInformation (data);
+        auto q = make (2);
+        q->setStateInformation (data.getData(), (int) data.getSize());
+        return q;
+    };
+    auto texts = [] (const Slots& s) { return String (s.active == 0 ? "A" : "B") + " active, WIDTH A " + String (s.width (0), 1) + " B " + String (s.width (1), 1); };
+
+    say ("processor tests, part 2:");
+    // ================================================================ U20 Copy to B / A is a step of the history
+    {
+        auto p = twoSlots();
+        HostListener host;
+        p->addListener (&host);
+        const auto before = slotsOf (*p);
+        check ("U20 a project with two slots opens as it was saved", before.active == 0 && before.width (0) == 3.0f && before.width (1) == -4.0f && ! p->canUndo(), texts (before));
+        p->copyActiveSlotToOther();
+        const auto copied = slotsOf (*p);
+        check ("U20 Copy to B: B is A", copied.active == 0 && copied.width (0) == 3.0f && copied.width (1) == 3.0f && host.stateChanges == 1, texts (copied));
+        check ("U20 ... one step to undo, none to redo", p->canUndo() && ! p->canRedo() && p->getHistorySizeForTesting() == 1);
+        p->undo();
+        check ("U20 Undo: B as it was, A active", slotsOf (*p) == before, texts (slotsOf (*p)));
+        check ("U20 ... the host was told", host.stateChanges == 2, String (host.stateChanges - 1) + " times");
+        check ("U20 ... nothing left to undo, one to redo", ! p->canUndo() && p->canRedo());
+        p->redo();
+        check ("U20 Redo: copied again", slotsOf (*p) == copied && host.stateChanges == 3 && p->canUndo() && ! p->canRedo(), texts (slotsOf (*p)));
+        p->copyActiveSlotToOther();
+        check ("U20 Copy with both slots alike: no step, and nothing to tell the host", p->getHistorySizeForTesting() == 1 && host.stateChanges == 3, String (p->getHistorySizeForTesting()) + " steps");
+        p->removeListener (&host);
+    }
+    {
+        // step by step through moves, switches and Copy, all the way back and forth again
+        auto p = twoSlots();
+        std::vector<Slots> path { slotsOf (*p) };
+        auto step = [&] (std::function<void()> f) { f(); path.push_back (slotsOf (*p)); };
+        step ([&] { move (*p, pid::width, 5.0f); });
+        step ([&] { p->copyActiveSlotToOther(); });
+        step ([&] { p->setActiveSlot (1); });
+        step ([&] { move (*p, pid::output, -2.0f); });
+        step ([&] { move (*p, pid::width, 7.0f); });
+        step ([&] { p->copyActiveSlotToOther(); });
+        step ([&] { p->setActiveSlot (0); });
+        step ([&] { move (*p, pid::lowMono, 3.0f); });
+        int wrong = 0;
+        for (size_t k = path.size() - 1; k-- > 0;)
+        {
+            p->undo();
+            wrong += slotsOf (*p) == path[k] ? 0 : 1;
+        }
+        check ("U20 moves, switches and Copy: every Undo goes one step back", wrong == 0 && ! p->canUndo(), String (wrong) + " of " + String ((int) path.size() - 1) + " wrong");
+        wrong = 0;
+        for (size_t k = 1; k < path.size(); ++k)
+        {
+            p->redo();
+            wrong += slotsOf (*p) == path[k] ? 0 : 1;
+        }
+        check ("U20 ... every Redo one step forth", wrong == 0 && ! p->canRedo(), String (wrong) + " of " + String ((int) path.size() - 1) + " wrong");
+    }
+    {
+        // B not in use yet: Undo makes it unused again, so that it still starts as a copy of A
+        auto p = make (2);
+        p->copyActiveSlotToOther();
+        const bool used = ! slotsOf (*p).v[1].empty();
+        p->undo();
+        const bool unused = slotsOf (*p).v[1].empty();
+        move (*p, pid::width, 5.0f);
+        p->setActiveSlot (1);
+        check ("U20 Copy to a B that is not in use yet, Undo: B starts as a copy of A again", used && unused && get (*p, pid::width) == 5.0f, "WIDTH " + String (get (*p, pid::width), 1));
+    }
+    {
+        // two quick moves of one control are one step, unless a Copy comes between them
+        auto p = twoSlots();
+        move (*p, pid::width, 1.0f, 100);
+        move (*p, pid::width, 2.0f, 100);
+        const int together = p->getHistorySizeForTesting();
+        p->copyActiveSlotToOther();
+        move (*p, pid::width, 6.0f, 100);
+        const int all = p->getHistorySizeForTesting();
+        p->undo();
+        const auto a = slotsOf (*p);
+        p->undo();
+        const auto b = slotsOf (*p);
+        check ("U20 Copy between two quick moves of a knob: the second one is a step of its own", together == 1 && all == 3 && a.width (0) == 2.0f && a.width (1) == 2.0f && b.width (0) == 2.0f && b.width (1) == -4.0f,
+               String (together) + " step, then " + String (all) + "; " + texts (a) + "; " + texts (b));
+    }
+    {
+        // a step that was undone can be redone only as long as nothing else has been done: a Copy is something
+        auto p = twoSlots();
+        move (*p, pid::width, 5.0f);
+        p->undo();
+        const bool can = p->canRedo();
+        p->copyActiveSlotToOther();
+        const bool after = p->canRedo();
+        p->setActiveSlot (1);
+        p->setActiveSlot (0);
+        check ("U20 no Redo of older steps after a Copy, nor after going to B and back", can && ! after && ! p->canRedo());
+    }
+    {
+        Random rng (20);
+        int runs = 0, wrongUndo = 0, wrongRedo = 0, steps = 0;
+        for (; runs < 60; ++runs)
+        {
+            auto p = twoSlots();
+            std::vector<Slots> path { slotsOf (*p) };
+            for (int k = 0; k < 12; ++k)
+            {
+                const int what = rng.nextInt (6);
+                if (what == 0)
+                    p->setActiveSlot (1 - p->getActiveSlot());
+                else if (what <= 2)
+                    p->copyActiveSlotToOther();
+                else
+                {
+                    const String ids[] = { pid::width, pid::space, pid::attack, pid::output };
+                    move (*p, ids[rng.nextInt (4)], (float) (rng.nextInt (17) - 8));
+                }
+                const auto now = slotsOf (*p);
+                if (! (now == path.back()))         // (a move to the value it had, a Copy of equal slots: nothing to undo)
+                    path.push_back (now);
+            }
+            steps += (int) path.size() - 1;
+            bool back = true, forth = true;
+            for (size_t k = path.size() - 1; k-- > 0;)
+            {
+                p->undo();
+                back = back && slotsOf (*p) == path[k];
+            }
+            back = back && ! p->canUndo();
+            for (size_t k = 1; k < path.size(); ++k)
+            {
+                p->redo();
+                forth = forth && slotsOf (*p) == path[k];
+            }
+            wrongUndo += back ? 0 : 1;
+            wrongRedo += forth ? 0 : 1;
+        }
+        check ("U20 random moves, switches and Copy: all undone, all redone", wrongUndo == 0 && wrongRedo == 0,
+               String (runs) + " runs, " + String (steps) + " steps; wrong: " + String (wrongUndo) + " back, " + String (wrongRedo) + " forth");
+    }
+
+    // ================================================================ U21 MATCH: what it counts
+    {
+        const auto music = makeSignal (sr, 6.0);
+        AudioBuffer<float> hits (2, (int) (9.0 * sr));      // one hit every two seconds, silence between them
+        hits.clear();
+        for (int i = 0; i < hits.getNumSamples(); ++i)
+        {
+            const double t = std::fmod (i / sr, 2.0);
+            const auto v = (float) (0.5 * std::sin (MathConstants<double>::twoPi * 180.0 * t) * std::exp (-t / 0.05));
+            hits.setSample (0, i, v);
+            hits.setSample (1, i, 0.5f * v);
+        }
+        auto p = make (2);
+        move (*p, pid::width, 6.0f);
+        play (*p, hits, 9.0);
+        const auto r = p->matchOutput();
+        check ("U21 one hit every two seconds, 9 s: MATCH has enough", r == SensuAudioProcessor::Match::done && get (*p, pid::output) < -0.3f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+        p = make (2);
+        move (*p, pid::width, 6.0f);
+        play (*p, hits, 0.5);
+        check ("U21 half a second is too short", p->matchOutput() == SensuAudioProcessor::Match::tooShort && get (*p, pid::output) == 0.0f);
+        p = make (2);
+        move (*p, pid::width, 6.0f);
+        play (*p, hits, 1.4, (int) (0.5 * sr));
+        check ("U21 silence alone is nothing to match", p->matchOutput() == SensuAudioProcessor::Match::tooShort && get (*p, pid::output) == 0.0f);
+
+        // the host has stopped: what was measured belongs to the settings that have played
+        p = make (2);
+        move (*p, pid::width, 9.0f);
+        move (*p, pid::space, 6.0f);
+        play (*p, music, 3.0);
+        move (*p, pid::width, 0.0f);
+        move (*p, pid::space, 0.0f);
+        const auto changed = p->matchOutput();
+        check ("U21 WIDTH and SPACE set to 0 after the host has stopped: MATCH waits for the new sound", changed == SensuAudioProcessor::Match::tooShort && get (*p, pid::output) == 0.0f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+        play (*p, music, 2.0, (int) (3.0 * sr));
+        const auto played = p->matchOutput();
+        check ("U21 ... and once that has played it matches it", played == SensuAudioProcessor::Match::done && std::abs (get (*p, pid::output)) < 0.05f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+        p = make (2);
+        move (*p, pid::width, 9.0f);
+        play (*p, music, 3.0);
+        move (*p, pid::width, 2.0f);
+        move (*p, pid::width, 9.0f);
+        move (*p, pid::output, 5.0f);
+        p->apvts.getParameter (pid::listen)->setValueNotifyingHost (1.0f);
+        const auto same = p->matchOutput();
+        check ("U21 changed and changed back, OUTPUT and LISTEN moved: it is still the sound that has played", same == SensuAudioProcessor::Match::done && get (*p, pid::output) < -0.3f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+    }
+
+    // ================================================================ U22 LISTEN on a mono track
+    {
+        const auto music = makeSignal (sr, 2.0);
+        for (float listen : { 1.0f, 2.0f })
+        {
+            auto p = make (1), q = make (1);
+            auto* prm = p->apvts.getParameter (pid::listen);
+            prm->setValueNotifyingHost (prm->convertTo0to1 (listen));
+            const float got = play (*p, music, 1.5), want = play (*q, music, 1.5);
+            check (String ("U22 mono track, LISTEN on ") + (listen < 1.5f ? "MONO" : "SIDE") + ": the sound stays", got == want && want > 0.1f, "peak " + String (got, 4) + ", without it " + String (want, 4));
+        }
+    }
+
+    // ================================================================ U23 typed numbers
+    {
+        struct Typed { String id; const char* text; float want; };
+        const Typed typed[] = {
+            { pid::shuffle, "600", 600.0f }, { pid::shuffle, "600 Hz", 600.0f }, { pid::shuffle, "1.2", 1200.0f }, { pid::shuffle, "1.2k", 1200.0f },
+            { pid::shuffle, "1.2 kHz", 1200.0f }, { pid::shuffle, "1,2 kHz", 1200.0f }, { pid::shuffle, "0.6", 600.0f }, { pid::shuffle, "0,6", 600.0f }, { pid::shuffle, "1", 1000.0f }, { pid::shuffle, "1200", 1200.0f },
+            { pid::shuffle, "1,200", 1200.0f }, { pid::shuffle, "1,200 Hz", 1200.0f }, { pid::shuffle, "1,000", 1000.0f }, { pid::shuffle, "1 200", 1200.0f }, { pid::shuffle, "1 200 Hz", 1200.0f },
+            { pid::shuffle, "1,200.5", 1200.5f }, { pid::shuffle, "0,600", 600.0f }, { pid::shuffle, "0,600 kHz", 600.0f }, { pid::shuffle, "1,200 kHz", 1200.0f }, { pid::shuffle, "1,20", 1200.0f },
+            { pid::shuffle, u8"\uFF11\uFF12\uFF10\uFF10", 1200.0f }, { pid::shuffle, u8"\uFF11\uFF0C\uFF12\uFF10\uFF10", 1200.0f }, { pid::shuffle, u8"\uFF11\uFF0E\uFF12\uFF4B", 1200.0f },
+            { pid::width, "3", 3.0f }, { pid::width, "+3.5 dB", 3.5f }, { pid::width, "-3", -3.0f }, { pid::width, "- 3", -3.0f }, { pid::width, "-3,5", -3.5f }, { pid::width, "3,5 dB", 3.5f }, { pid::width, ".5", 0.5f }, { pid::width, "-.5", -0.5f },
+            { pid::width, u8"\u22123", -3.0f }, { pid::width, u8"\u20133", -3.0f }, { pid::width, u8"\u20143", -3.0f }, { pid::width, u8"\uFF0D3", -3.0f }, { pid::width, u8"\uFF0D\uFF13", -3.0f }, { pid::width, u8"\uFF13", 3.0f }, { pid::width, u8"\uFF0B\uFF13\uFF0E\uFF15", 3.5f },
+            { pid::width, "1/3", 1.0f }, { pid::width, "3 4", 3.0f }, { pid::width, "1,234", 1.234f }, { pid::output, "-1,500", -1.5f },
+            { pid::attack, "6 dB", 6.0f }, { pid::attack, u8"\u2212 6 dB", -6.0f }, { pid::length, "30 ms", 30.0f }, { pid::length, "12,5", 12.5f }, { pid::drive, "50%", 50.0f }, { pid::drive, u8"50\uFF05", 50.0f }, { pid::drive, u8"\uFF15\uFF10\uFF05", 50.0f },
+            { pid::lowMono, "100", 2.0f }, { pid::lowMono, "100 Hz", 2.0f }, { pid::lowMono, "90", 2.0f }, { pid::lowMono, "OFF", 0.0f }, { pid::lowMono, u8"\uFF11\uFF16\uFF10", 4.0f }, { pid::lowMono, "0", 0.0f }
+        };
+        int wrong = 0;
+        String which;
+        for (const auto& t : typed)
+        {
+            const auto text = String (CharPointer_UTF8 (t.text));
+            const auto got = plainValueForText (t.id, text);
+            if (! got.has_value() || std::abs (*got - t.want) > 1.0e-3f * jmax (1.0f, std::abs (t.want)))
+            {
+                ++wrong;
+                which << "  " << t.id << " '" << text << "' = " << (got.has_value() ? String (*got, 3) : String ("nothing")) << ", want " << String (t.want, 3) << ";";
+            }
+        }
+        check ("U23 typed numbers (" + String ((int) numElementsInArray (typed)) + ")", wrong == 0, String (wrong) + " read wrongly" + which);
+        // the host's own text fields: a text with no number in it leaves the control where it is
+        auto p = make (2);
+        move (*p, pid::width, 4.0f);
+        move (*p, pid::shuffle, 300.0f);
+        move (*p, pid::lowMono, 3.0f);
+        wrong = 0;
+        for (const auto& id : { pid::width, pid::shuffle, pid::lowMono })
+            for (const char* text : { "", "abc", "-", "dB", ".", "k" })
+            {
+                auto* q = p->apvts.getParameter (id);
+                wrong += std::abs (q->getValueForText (text) - q->getValue()) < 1.0e-6f ? 0 : 1;
+                wrong += plainValueForText (id, text).has_value() ? 1 : 0;
+            }
+        check ("U23 no number in the text: nothing changes, in the value boxes and in the host's fields", wrong == 0, String (wrong) + " of 36 changed");
+    }
+    return fails;
 }

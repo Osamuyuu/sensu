@@ -31,9 +31,10 @@ juce::StringArray lowMonoTexts();
 /** "Stereo", "Mono", "Side". */
 juce::StringArray listenTexts();
 
-/** A number in typed text: the minus sign and en dash count as '-', a decimal comma as a point. False if the
-    text has no digit. */
-bool parseNumber (const juce::String& text, float& value);
+/** The first number in typed text: full-width digits and signs count as plain ones, the minus sign and the dashes as '-', a
+    decimal comma as a point. thousands: a comma or a blank with exactly three digits after it belongs to a whole number
+    ("1,200", but not "0,600"). False if the text has no digit. */
+bool parseNumber (const juce::String& text, float& value, bool thousands = false);
 
 /** The plain value (position index for LOW MONO) that typed text stands for, or nothing when the text has no value in
     it (then a value well changes nothing). */

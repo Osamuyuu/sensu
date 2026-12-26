@@ -6,7 +6,8 @@ exit code 0 = every check passes
 
 Every signal is rendered through the real plug-in in SensuHost batches, then measured here:
   W  the sides: WIDTH, SPACE, SHUFFLE, LOW MONO against their formulas, the phase, the mono sum
-  A  the attack: which sounds are left alone, how much hits get and when, LENGTH, FOCUS, sounds beside the centre
+  A  the attack: which sounds are left alone, how much hits get and when, LENGTH, FOCUS, sounds beside the centre (also
+     with SPACE and LOW MONO on)
   D  the drive: level, harmonics, aliasing, the sides
   K  the plug-in as a whole: neutral = the input bit for bit, latency, blocks, 64-bit, reset, state, bypass, listening,
      mono, texts, damaged input, clicks, editor, speed
@@ -297,6 +298,21 @@ hit_rates = {fs: render(f"hitrate{fs}", ms_to_lr(pattern(fs, 2.0, "kick")[0], 0 
 one_side = {kind: render(f"side_{kind}", np.stack([HITS[kind][0], 0 * HITS[kind][0]], 1), FS, par(attack=12)) for kind in HITS}
 between = {(kind, d): render(f"between_{kind}{d}", np.stack([HITS[kind][0], 10 ** (-d / 20) * HITS[kind][0]], 1), FS, par(attack=12))
            for kind in HITS for d in (3, 6, 10)}
+# hits beside the centre while SPACE and LOW MONO work on the sides: what ATTACK raises there is what these two have left
+BESIDE = {"SPACE +9": dict(space=9), "SPACE -9": dict(space=-9), "LOW MONO 100": dict(lowMono=2), "LOW MONO 300": dict(lowMono=6),
+          "SPACE +6, LOW MONO 100": dict(space=6, lowMono=2), "SPACE +9, SHUFFLE 150, LOW MONO 80": dict(space=9, shuffle=150, lowMono=1)}
+BESIDE_RATES = {"SPACE +4, LOW MONO 100": dict(space=4, lowMono=2), "LOW MONO 80": dict(lowMono=1)}
+KICKS = {fs: pattern(fs, 2.4, "kick") for fs in RATES}
+
+
+def to_the_left(x, d=6.0):
+    return np.stack([x, 10 ** (-d / 20) * x], 1)
+
+
+beside = {(name, a, FS): render(f"beside{a}", to_the_left(KICKS[FS][0]), FS, par(attack=a, **kw)) for name, kw in BESIDE.items() for a in (0, 6, 12, -12)}
+beside.update({(name, a, fs): render(f"beside{a}_{fs}", to_the_left(KICKS[fs][0]), fs, par(attack=a, **kw)) for name, kw in BESIDE_RATES.items() for a in (0, 12) for fs in RATES})
+beside_snare = {(sp, a): render(f"beside_snare{sp}_{a}", to_the_left(HITS["snare"][0]), FS, par(attack=a, space=sp, shuffle=1500)) for sp in (9, -9) for a in (0, 12, -12)}
+beside_double = None if IS_AU else render("beside_double", to_the_left(KICKS[FS][0]), FS, par(attack=12, **BESIDE["SPACE +6, LOW MONO 100"]), ["--double"])
 # LENGTH: a click on a quiet 1 kHz tone, whose level then shows the gain
 CARRIER = sine(FS, 1000, 1.5, -40)
 CLICK = CARRIER.copy()
@@ -321,16 +337,20 @@ k_bypass_huge = render("bypass_huge", 300.0 * music(FS, 1.0), FS, par(**dict(EVE
 k_output = {o: render(f"output{o}", music(FS, 1.0), FS, par(output=o)) for o in (-12, 4.5, 12)}
 k_listen = {(q, rt): render(f"listen{q}{rt}", music(FS), FS, par(**dict(EVERYTHING, listen=q)), ["--realtime"] if rt else []) for q in (0, 1, 2) for rt in (0, 1)}
 k_mono = render("mono", mid(music(FS))[:, None], FS, par(**EVERYTHING))
+k_mono_listen = {q: render(f"mono_listen{q}", mid(music(FS))[:, None], FS, par(**dict(EVERYTHING, listen=q)), ["--realtime"]) for q in (1, 2)}
 k_mono_as_stereo = render("mono_as_stereo", ms_to_lr(mid(music(FS)), 0 * mid(music(FS))), FS, par(**EVERYTHING))
 STATE = os.path.join(WORK, "state.bin")
 k_state = render("state", music(FS, 0.5), FS, par(**dict(EVERYTHING, listen=2, bypass=1)), ["--state", "--save-state", STATE])
-TEXTS = {"Width": {"3": "+3.0 dB", "-4,5 dB": "-4.5 dB", "\u22122": "-2.0 dB", "99": "+9.0 dB", "0": "0.0 dB"},
-         "Shuffle": {"800": "800 Hz", "1.2k": "1200 Hz", "0.5 kHz": "500 Hz", "20": "150 Hz"},
-         "Low Mono": {"off": "Off", "105 Hz": "100 Hz", "150": "160 Hz", "900": "300 Hz", "0": "Off"},
+# (a text without a number leaves the control where it is: 4 dB, 300 Hz and 120 Hz here)
+TEXTS = {"Width": {"3": "+3.0 dB", "-4,5 dB": "-4.5 dB", "\u22122": "-2.0 dB", "99": "+9.0 dB", "0": "0.0 dB", "\uff0d\uff13": "-3.0 dB", "\uff13": "+3.0 dB",
+                   "1/3": "+1.0 dB", "dB": "+4.0 dB"},
+         "Shuffle": {"800": "800 Hz", "1.2k": "1200 Hz", "0.5 kHz": "500 Hz", "20": "150 Hz", "1.2": "1200 Hz", "1,200": "1200 Hz", "1,200 Hz": "1200 Hz",
+                     "1 200": "1200 Hz", "1,2 kHz": "1200 Hz", "abc": "300 Hz"},
+         "Low Mono": {"off": "Off", "105 Hz": "100 Hz", "150": "160 Hz", "900": "300 Hz", "0": "Off", "abc": "120 Hz"},
          "Attack": {"6": "+6.0 dB", "-20": "-12.0 dB"}, "Length": {"45": "45 ms", "0.05 s": "50 ms", "12.5 ms": "12.5 ms"},
          "Focus": {"low 30": "Low 30", "-30": "Low 30", "high 40": "High 40", "40": "High 40", "0": "0"}, "Drive": {"35": "35 %", "200": "100 %"},
          "Output": {"-1.5": "-1.5 dB"}, "Listen": {"Mono": "Mono", "Side": "Side"}}
-k_text = render("text", music(FS, 0.2), FS, par(), ["--choices", *[v for n, d in TEXTS.items() for t in d for v in ("--text", f"{n}={t}")]])
+k_text = render("text", music(FS, 0.2), FS, par(width=4, shuffle=300, lowMono=3), ["--choices", *[v for n, d in TEXTS.items() for t in d for v in ("--text", f"{n}={t}")]])
 bad = music(FS, 4.0).astype(np.float32)
 bad[20000:20003, 0] = np.nan
 bad[30000, 1] = np.inf
@@ -350,6 +370,17 @@ MOVES = dict(width=(-9, 9), space=(-9, 9), shuffle=(150, 1500), lowMono=(0, 6), 
              output=(-12, 12), listen=(0, 2), bypass=(0, 1))
 k_moves = {k: render(f"move_{k}", TONES, FS, par(**dict(dict(space=9) if k in ("shuffle", "bypass") else dict(attack=12) if k in ("length", "focus") else dict(), **{k: a})),
                      ["--realtime", *change(0.7, k, b), *change(1.2, k, a), *change(1.2 + 0.008, k, b), *change(1.7, k, a)]) for k, (a, b) in MOVES.items()}
+# the same while hits beside the centre play, which is when ATTACK works: thrown to and fro all the time
+SOFT = np.zeros((int(3.6 * FS), 2))      # (hits with nothing above 2 kHz in them)
+for j, q in enumerate(np.arange(0.4, 3.2, 0.25)):
+    ts = np.arange(int(0.3 * FS)) / FS
+    h = sum(a * np.sin(2 * np.pi * f * ts) * np.exp(-ts / d) * np.where(ts < r, 0.5 - 0.5 * np.cos(np.pi * ts / r), 1.0) for f, a, r, d in ((55, 0.35, 0.006, 0.09), (310, 0.21, 0.004, 0.05)))
+    SOFT[int(q * FS):int(q * FS) + len(h)] += np.stack([h, (0.5 if j % 2 else 0.25) * h], 1)
+AT_HITS = dict(attack=12, space=9, lowMono=2)
+k_still = {n: render("still", SOFT, FS, par(**dict(AT_HITS, **kw))) for n, kw in
+           {"all": {}, "SPACE -9": dict(space=-9), "SHUFFLE 150": dict(shuffle=150), "SHUFFLE 1500": dict(shuffle=1500), "LOW MONO off": dict(lowMono=0), "LOW MONO 300": dict(lowMono=6), "ATTACK -12": dict(attack=-12)}.items()}
+k_moving = {(k, b): render(f"moving_{k}{b}", SOFT, FS, par(**AT_HITS), ["--realtime", "--block", b, *[c for i, q in enumerate(np.arange(0.3, 3.3, dt)) for c in change(q, k, MOVES[k][i % 2])]])
+            for k in ("space", "shuffle", "lowMono", "attack") for b, dt in ((64, 0.0034), (512, 0.0235))}
 k_editor = render("editor", music(FS, 2.0), FS, par(**EVERYTHING), ["--editor"])
 
 print(f"{len(jobs)} renders", flush=True)
@@ -475,6 +506,31 @@ for fs, k in hit_rates.items():
 check("A10 the same at every sample rate", max(v.values()) - min(v.values()) < 0.25, ", ".join(f"{fs}: {g:+.2f} dB" for fs, g in v.items()))
 
 
+def lows(x, fs, below, at, seconds):
+    """Mean energy under `below` Hz in the first moments of the hits (the first hit left out)."""
+    y = sosfiltfilt(butter(4, below, "lowpass", fs=fs, output="sos"), x)
+    return np.mean([np.sum(y[i:i + int(seconds * fs)] ** 2) for i in at[1:]])
+
+
+place = {}                              # the side against the mid under 80 Hz in the first 30 ms: where the kick's body lies
+for (name, a, fs), k in beside.items():
+    y, at = out(k)[lat(k):], KICKS[fs][1]
+    place[(name, a, fs)] = 10 * np.log10(lows(side(y), fs, 80, at, 0.03) / lows(mid(y), fs, 80, at, 0.03))
+off = {q: place[q] - place[(q[0], 0, q[2])] for q in place if q[1] != 0}
+check(f"A11 a hit 6 dB to the left stays where SPACE and LOW MONO have put it, whatever ATTACK does to it ({len(off)} settings and rates)", max(map(abs, off.values())) < 0.5,
+      ", ".join(f"{name}: " + " / ".join(f"{off[(name, a, FS)]:+.2f}" for a in (6, 12, -12)) for name in BESIDE)
+      + " dB off at ATTACK +6 / +12 / -12; at the other rates at most " + f"{max(abs(e) for q, e in off.items() if q[0] in BESIDE_RATES):.2f}")
+v = {}
+for (sp, a), k in beside_snare.items():     # the same for a snare's body, with SPACE reaching up to 1500 Hz
+    y = sosfiltfilt(butter(4, [200, 1000], "bandpass", fs=FS, output="sos"), out(k)[lat(k):], axis=0)
+    v[(sp, a)] = 10 * np.log10(np.mean([np.sum(side(y)[i:i + int(0.03 * FS)] ** 2) for i in HITS["snare"][1][1:]]) / np.mean([np.sum(mid(y)[i:i + int(0.03 * FS)] ** 2) for i in HITS["snare"][1][1:]]))
+off = {(sp, a): v[(sp, a)] - v[(sp, 0)] for sp, a in v if a != 0}
+check("A12 ... and so does a snare between 200 and 1000 Hz, with SPACE up to 1500 Hz", max(map(abs, off.values())) < 0.5, ", ".join(f"SPACE {sp:+d} ATTACK {a:+d}: {e:+.2f} dB" for (sp, a), e in off.items()))
+if beside_double is not None:
+    v = np.max(np.abs(out(beside_double) - out(beside[("SPACE +6, LOW MONO 100", 12, FS)])))
+    check("A13 ... in 64-bit processing as well", v < 2e-7 and results[beside_double]["double"] == "1", f"{v:.1e}")
+
+
 # ======================================================================================= D the drive
 def tone(y, fs, f, seconds=1.0):
     n = int(fs * seconds)
@@ -529,6 +585,8 @@ check("K8 LISTEN while playing: MONO = the sum on both sides, SIDE = the differe
 check("K9 ... an export gets the stereo sound even if they are still on", all(np.array_equal(out(k_listen[(q, 0)]), st) for q in (0, 1, 2)))
 v = np.max(np.abs(out(k_mono)[:, 0] - out(k_mono_as_stereo)[:, 0]))
 check("K10 a mono track: the centre's controls work as on a stereo track", v < 2e-7 and lat(k_mono) == lat(k_mono_as_stereo), f"{v:.1e}")
+check("K10 ... and LISTEN, which has nothing to listen to there, does nothing", all(np.array_equal(out(k), out(k_mono)) for k in k_mono_listen.values()),
+      ", ".join(f"{n}: peak {np.max(np.abs(out(k_mono_listen[q]))):.3f} against {np.max(np.abs(out(k_mono))):.3f}" for q, n in ((1, "MONO"), (2, "SIDE"))))
 check("K11 a saved state opens with every setting the same, but listening to stereo", results[k_state]["statemism"] == "1" and loaded[k_loaded]["Listen"][0] == "Stereo"
       and all(abs(loaded[k_loaded][NAMES[p]][1] - norm(p, x)) < 2e-3 for p, x in dict(EVERYTHING, bypass=1).items()),
       ", ".join(f"{n} {t}" for n, (t, _) in loaded[k_loaded].items()))
@@ -562,5 +620,10 @@ for key, k in k_moves.items():         # two tones of 220 and 330 Hz have nothin
     v[key] = db(np.max(np.abs(sosfiltfilt(HIGH, y, axis=0)[int(0.6 * FS):int(1.9 * FS)]))) - db(np.max(np.abs(y)))
 check("K20 no clicks: every control thrown from end to end and back while tones play; above 1.5 kHz, against the tones", max(v.values()) < -70.0,
       ", ".join(f"{k} {r:.0f} dB" for k, r in v.items()))
+HIGH = butter(6, 2000, "highpass", fs=FS, output="sos")
+v = {key: db(np.max(np.abs(sosfiltfilt(HIGH, out(k), axis=0)))) - db(np.max(np.abs(out(k)))) for d in (k_still, k_moving) for key, k in d.items()}
+still = max(v[k] for k in k_still)
+check("K21 ... nor while hits beside the centre play and ATTACK raises them: above 2 kHz, against the hits", max(v[k] for k in k_moving) < -70.0,
+      f"standing still at most {still:.0f} dB; thrown to and fro: " + ", ".join(f"{NAMES[k]} (blocks of {b}) {v[(k, b)]:.0f} dB" for k, b in k_moving))
 print(f"\n{checks} checks, {fails} failed", flush=True)
 sys.exit(1 if fails else 0)
