@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Sensu VERSION 1.0.0)
+project(Sensu VERSION 1.1.0)
 
 # the arithmetic as it is written, on every processor (Clang would fuse a multiplication and an addition on Apple Silicon)
 add_compile_options($<$<AND:$<COMPILE_LANGUAGE:CXX,OBJCXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-ffp-contract=off>)
