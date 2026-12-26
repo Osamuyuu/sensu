@@ -1843,6 +1843,32 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         }
     }
 
+    // ================================================================ U28 nothing of a knob is cut off, its shadow included
+    for (auto v : { ViewId::Full, ViewId::Simple })
+    {
+        SharedResourcePointer<ThemeManager>()->setView (v);
+        int cut = 0, knobs = 0;
+        for (auto* kn : view->knobs)
+        {
+            if (! kn->isVisible())
+                continue;
+            ++knobs;
+            const auto place = kn->getBounds().withPosition (50, 50);
+            Image img (Image::RGB, place.getWidth() + 100, place.getHeight() + 100, true);
+            {
+                Graphics g (img);
+                g.fillAll (Colours::white);
+                drawCap (g, pal(), place.toFloat().getCentre(), kn->getProperties()["capRadius"], 0.0f);
+            }
+            for (int y = 0; y < img.getHeight(); ++y)
+                for (int x = 0; x < img.getWidth(); ++x)
+                    if (! place.contains (x, y) && img.getPixelAt (x, y).getBrightness() < 0.99f)
+                        ++cut;
+        }
+        check (String ("U28 ") + viewName (v) + ": pixels of the " + String (knobs) + " knobs outside their components", (float) cut, 0.0f, 0.0f);
+    }
+    SharedResourcePointer<ThemeManager>()->setView (ViewId::Full);
+
     // ================================================================ U18 no product or company name anywhere
     {
         int hits = 0;

@@ -316,7 +316,7 @@ void Knob::setPlace (const KnobPlace& at)
 {
     radius = knobSpec (knob).radius() * at.size;
     getProperties().set ("capRadius", radius);
-    setBounds (circle (at.centre, radius + 6.0f).getSmallestIntegerContainer());
+    setBounds (circle (at.centre, juce::jmax (radius + 6.0f, 1.13f * radius + 1.0f)).getSmallestIntegerContainer());      // (with its shadow)
     replaced = dragging;
 }
 
