@@ -571,10 +571,16 @@ void SensuAudioProcessor::copyActiveSlotToOther()
 }
 
 //==============================================================================
+bool SensuAudioProcessor::loudnessChange (double& db, double& seconds) const noexcept
+{
+    db = seconds = 0.0;
+    return engine.hasPlayed (readSettings()) && engine.loudnessChange (db, seconds);
+}
+
 SensuAudioProcessor::Match SensuAudioProcessor::matchOutput()
 {
     double db = 0.0, seconds = 0.0;
-    if (! engine.loudnessChange (db, seconds) || seconds < kMatchSeconds)
+    if (! loudnessChange (db, seconds) || seconds < kMatchSeconds)
         return Match::tooShort;
     auto* p = apvts.getParameter (pid::output);
     const double wanted = -db, kept = juce::jlimit (kOutputMinDb, kOutputMaxDb, wanted);

@@ -66,6 +66,9 @@ public:
     enum class Match { done, limited, tooShort };
     Match matchOutput();
     static constexpr double kMatchSeconds = 1.0;   // as much has to have played
+    /** Engine::loudnessChange() for the settings as they are now: false as well while what has played was another sound
+        (the host has stopped, and a control was moved since). */
+    bool loudnessChange (double& db, double& seconds) const noexcept;
 
     int getOversamplingFactor() const noexcept { return factor; }
     bool isMonoLayout() const noexcept { return monoLayout.load(); }

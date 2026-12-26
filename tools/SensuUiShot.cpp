@@ -148,6 +148,8 @@ static int brandHits (const String& text)
     return n;
 }
 
+static int processorTests();      // at the end of this file
+
 int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -1902,9 +1904,160 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         p->removeListener (&gestures);
     proc->editorBeingDeleted (edOwner.get());
     edOwner.reset();
+    fails += processorTests();
     // the settings the tests saved go with them
     ThemeManager::setSettingsFileForTesting ({});
     check1 ("the temp folder of the tests is gone", testRoot.getFileName().startsWith ("SensuUiShot_") && testRoot.deleteRecursively() && ! testRoot.exists());
     say (fails == 0 ? "UI TESTS: ALL PASS" : "UI TESTS: " + String (fails) + " FAILED");
     return fails == 0 ? 0 : 1;
+}
+
+//==============================================================================
+// What the processor does for the window's buttons and value boxes, tested without a window: Copy in the history, MATCH,
+// LISTEN on a mono track, typed numbers. Returns how many checks have failed.
+static int processorTests()
+{
+    int fails = 0;
+    auto check = [&fails] (const String& what, bool ok, const String& detail = {})
+    {
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + (detail.isEmpty() ? String() : " (" + detail + ")"));
+    };
+    const double sr = 48000.0;
+    const int block = 512;
+    auto make = [&] (int channels)
+    {
+        auto p = std::make_unique<SensuAudioProcessor>();
+        p->setPlayConfigDetails (channels, channels, sr, block);
+        p->setClockForTesting (fakeClock);
+        p->prepareToPlay (sr, block);
+        return p;
+    };
+    auto play = [&] (SensuAudioProcessor& p, const AudioBuffer<float>& sound, double seconds, int from = 0)
+    {
+        AudioBuffer<float> buf (p.getTotalNumOutputChannels(), block);
+        MidiBuffer m;
+        float peak = 0.0f;
+        for (int at = from; at + block <= sound.getNumSamples() && at < from + (int) (seconds * sr); at += block)
+        {
+            for (int c = 0; c < buf.getNumChannels(); ++c)
+                buf.copyFrom (c, 0, sound, c, at, block);
+            p.processBlock (buf, m);
+            peak = jmax (peak, buf.getMagnitude (0, block));
+        }
+        return peak;
+    };
+    auto get = [] (SensuAudioProcessor& p, const String& id) { auto* q = p.apvts.getParameter (id); return q->convertFrom0to1 (q->getValue()); };
+    // one move of a control, as a knob makes it; the clock goes on by `after` ms
+    auto move = [] (SensuAudioProcessor& p, const String& id, float v, uint32 after = 2000)
+    {
+        auto* q = p.apvts.getParameter (id);
+        q->beginChangeGesture();
+        q->setValueNotifyingHost (q->convertTo0to1 (v));
+        q->endChangeGesture();
+        fakeMs += after;
+    };
+    // both slots and which one is active, from the saved state (a slot that is not in use yet has no entry)
+    struct Slots
+    {
+        int active = -1;
+        std::vector<float> v[2];
+        bool operator== (const Slots& o) const
+        {
+            if (active != o.active)
+                return false;
+            for (int k = 0; k < 2; ++k)
+            {
+                if (v[k].size() != o.v[k].size())
+                    return false;
+                for (size_t i = 0; i < v[k].size(); ++i)
+                    if (std::abs (v[k][i] - o.v[k][i]) > 1.0e-3f * jmax (1.0f, std::abs (v[k][i])))
+                        return false;
+            }
+            return true;
+        }
+        float width (int k) const { return v[k].empty() ? -99.0f : v[k][0]; }
+    };
+    auto slotsOf = [] (SensuAudioProcessor& p)
+    {
+        Slots s;
+        MemoryBlock data;
+        p.getStateInformation (data);
+        const auto xml = AudioProcessor::getXmlFromBinary (data.getData(), (int) data.getSize());
+        if (auto* compare = xml != nullptr ? xml->getChildByName ("Compare") : nullptr)
+        {
+            s.active = compare->getIntAttribute ("active", -1);
+            for (auto* slot : compare->getChildWithTagNameIterator ("Slot"))
+                for (const auto& id : { pid::width, pid::space, pid::shuffle, pid::lowMono, pid::attack, pid::length, pid::focus, pid::drive, pid::output })
+                    s.v[slot->getIntAttribute ("index") & 1].push_back ((float) slot->getDoubleAttribute (id));
+        }
+        return s;
+    };
+    // the state as a project has it, without a history: A with WIDTH 3, B with WIDTH -4, A active
+    auto twoSlots = [&]
+    {
+        auto p = make (2);
+        move (*p, pid::width, 3.0f);
+        p->setActiveSlot (1);
+        move (*p, pid::width, -4.0f);
+        p->setActiveSlot (0);
+        MemoryBlock data;
+        p->getStateInformation (data);
+        auto q = make (2);
+        q->setStateInformation (data.getData(), (int) data.getSize());
+        return q;
+    };
+    auto texts = [] (const Slots& s) { return String (s.active == 0 ? "A" : "B") + " active, WIDTH A " + String (s.width (0), 1) + " B " + String (s.width (1), 1); };
+
+    say ("processor tests, part 2:");
+    // ================================================================ U21 MATCH: what it counts
+    {
+        const auto music = makeSignal (sr, 6.0);
+        AudioBuffer<float> hits (2, (int) (9.0 * sr));      // one hit every two seconds, silence between them
+        hits.clear();
+        for (int i = 0; i < hits.getNumSamples(); ++i)
+        {
+            const double t = std::fmod (i / sr, 2.0);
+            const auto v = (float) (0.5 * std::sin (MathConstants<double>::twoPi * 180.0 * t) * std::exp (-t / 0.05));
+            hits.setSample (0, i, v);
+            hits.setSample (1, i, 0.5f * v);
+        }
+        auto p = make (2);
+        move (*p, pid::width, 6.0f);
+        play (*p, hits, 9.0);
+        const auto r = p->matchOutput();
+        check ("U21 one hit every two seconds, 9 s: MATCH has enough", r == SensuAudioProcessor::Match::done && get (*p, pid::output) < -0.3f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+        p = make (2);
+        move (*p, pid::width, 6.0f);
+        play (*p, hits, 0.5);
+        check ("U21 half a second is too short", p->matchOutput() == SensuAudioProcessor::Match::tooShort && get (*p, pid::output) == 0.0f);
+        p = make (2);
+        move (*p, pid::width, 6.0f);
+        play (*p, hits, 1.4, (int) (0.5 * sr));
+        check ("U21 silence alone is nothing to match", p->matchOutput() == SensuAudioProcessor::Match::tooShort && get (*p, pid::output) == 0.0f);
+
+        // the host has stopped: what was measured belongs to the settings that have played
+        p = make (2);
+        move (*p, pid::width, 9.0f);
+        move (*p, pid::space, 6.0f);
+        play (*p, music, 3.0);
+        move (*p, pid::width, 0.0f);
+        move (*p, pid::space, 0.0f);
+        const auto changed = p->matchOutput();
+        check ("U21 WIDTH and SPACE set to 0 after the host has stopped: MATCH waits for the new sound", changed == SensuAudioProcessor::Match::tooShort && get (*p, pid::output) == 0.0f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+        play (*p, music, 2.0, (int) (3.0 * sr));
+        const auto played = p->matchOutput();
+        check ("U21 ... and once that has played it matches it", played == SensuAudioProcessor::Match::done && std::abs (get (*p, pid::output)) < 0.05f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+        p = make (2);
+        move (*p, pid::width, 9.0f);
+        play (*p, music, 3.0);
+        move (*p, pid::width, 2.0f);
+        move (*p, pid::width, 9.0f);
+        move (*p, pid::output, 5.0f);
+        p->apvts.getParameter (pid::listen)->setValueNotifyingHost (1.0f);
+        const auto same = p->matchOutput();
+        check ("U21 changed and changed back, OUTPUT and LISTEN moved: it is still the sound that has played", same == SensuAudioProcessor::Match::done && get (*p, pid::output) < -0.3f, "OUTPUT " + String (get (*p, pid::output), 2) + " dB");
+    }
+
+    return fails;
 }

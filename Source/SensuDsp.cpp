@@ -555,13 +555,29 @@ void Engine::set (const EngineSettings& s) noexcept
         fadeLeft = fadeSamples;
     }
 
-    // MATCH compares the input and the output from the last change of the sound on
-    const double sound[] = { s.widthDb, s.spaceDb, s.shuffleHz, (double) s.lowMono, s.attackDb, s.lengthMs, s.focus, s.drive };
-    if (! std::equal (std::begin (sound), std::end (sound), std::begin (lastSound)))
+    // MATCH compares the input and the output from the last change of the sound on (stored in this order: once hasPlayed()
+    // knows the new settings, nothing that was measured before them counts any more)
+    if (! hasPlayed (s))
     {
-        std::copy (std::begin (sound), std::end (sound), std::begin (lastSound));
         hopsValidFrom.store (hopsWritten.load() + 1);
+        const auto sound = soundOf (s);
+        for (size_t k = 0; k < kSoundValues; ++k)
+            lastSound[k].store (sound[k]);
     }
+}
+
+std::array<double, Engine::kSoundValues> Engine::soundOf (const EngineSettings& s) noexcept
+{
+    return { s.widthDb, s.spaceDb, s.shuffleHz, (double) s.lowMono, s.attackDb, s.lengthMs, s.focus, s.drive };
+}
+
+bool Engine::hasPlayed (const EngineSettings& s) const noexcept
+{
+    const auto sound = soundOf (s);
+    for (size_t k = 0; k < kSoundValues; ++k)
+        if (sound[k] != lastSound[k].load())
+            return false;
+    return true;
 }
 
 const double* Engine::processInput (const double* const* in, int n) noexcept
@@ -734,16 +750,16 @@ bool Engine::loudnessChange (double& db, double& seconds) const noexcept
     }
     // the parts that are playing: over -70 LUFS and at most 20 dB under the loudest
     double a = 0.0, b = 0.0;
-    int used = 0;
+    int since = 0;                                    // how many parts ago the first of them began
     for (int k = 0; k < count; ++k)
         if (in[k] > 0.5 * 1.17e-7 && in[k] > 0.01 * loudest)      // (left and right together have twice this power)
         {
             a += in[k];
             b += out[k];
-            ++used;
+            since = k + 1;
         }
-    seconds = used * kHopSeconds;
-    if (used == 0 || ! (b > 0.0))
+    seconds = since * kHopSeconds;
+    if (since == 0 || ! (b > 0.0))
         return false;
     db = 10.0 * std::log10 (b / a);
     return true;
