@@ -6,7 +6,8 @@ exit code 0 = every check passes
 
 Every signal is rendered through the real plug-in in SensuHost batches, then measured here:
   W  the sides: WIDTH, SPACE, SHUFFLE, LOW MONO against their formulas, the phase, the mono sum
-  A  the attack: which sounds are left alone, how much hits get and when, LENGTH, FOCUS, sounds beside the centre
+  A  the attack: which sounds are left alone, how much hits get and when, LENGTH, FOCUS, sounds beside the centre (also
+     with SPACE and LOW MONO on)
   D  the drive: level, harmonics, aliasing, the sides
   K  the plug-in as a whole: neutral = the input bit for bit, latency, blocks, 64-bit, reset, state, bypass, listening,
      mono, texts, damaged input, clicks, editor, speed
@@ -297,6 +298,21 @@ hit_rates = {fs: render(f"hitrate{fs}", ms_to_lr(pattern(fs, 2.0, "kick")[0], 0 
 one_side = {kind: render(f"side_{kind}", np.stack([HITS[kind][0], 0 * HITS[kind][0]], 1), FS, par(attack=12)) for kind in HITS}
 between = {(kind, d): render(f"between_{kind}{d}", np.stack([HITS[kind][0], 10 ** (-d / 20) * HITS[kind][0]], 1), FS, par(attack=12))
            for kind in HITS for d in (3, 6, 10)}
+# hits beside the centre while SPACE and LOW MONO work on the sides: what ATTACK raises there is what these two have left
+BESIDE = {"SPACE +9": dict(space=9), "SPACE -9": dict(space=-9), "LOW MONO 100": dict(lowMono=2), "LOW MONO 300": dict(lowMono=6),
+          "SPACE +6, LOW MONO 100": dict(space=6, lowMono=2), "SPACE +9, SHUFFLE 150, LOW MONO 80": dict(space=9, shuffle=150, lowMono=1)}
+BESIDE_RATES = {"SPACE +4, LOW MONO 100": dict(space=4, lowMono=2), "LOW MONO 80": dict(lowMono=1)}
+KICKS = {fs: pattern(fs, 2.4, "kick") for fs in RATES}
+
+
+def to_the_left(x, d=6.0):
+    return np.stack([x, 10 ** (-d / 20) * x], 1)
+
+
+beside = {(name, a, FS): render(f"beside{a}", to_the_left(KICKS[FS][0]), FS, par(attack=a, **kw)) for name, kw in BESIDE.items() for a in (0, 6, 12, -12)}
+beside.update({(name, a, fs): render(f"beside{a}_{fs}", to_the_left(KICKS[fs][0]), fs, par(attack=a, **kw)) for name, kw in BESIDE_RATES.items() for a in (0, 12) for fs in RATES})
+beside_snare = {(sp, a): render(f"beside_snare{sp}_{a}", to_the_left(HITS["snare"][0]), FS, par(attack=a, space=sp, shuffle=1500)) for sp in (9, -9) for a in (0, 12, -12)}
+beside_double = None if IS_AU else render("beside_double", to_the_left(KICKS[FS][0]), FS, par(attack=12, **BESIDE["SPACE +6, LOW MONO 100"]), ["--double"])
 # LENGTH: a click on a quiet 1 kHz tone, whose level then shows the gain
 CARRIER = sine(FS, 1000, 1.5, -40)
 CLICK = CARRIER.copy()
@@ -350,6 +366,17 @@ MOVES = dict(width=(-9, 9), space=(-9, 9), shuffle=(150, 1500), lowMono=(0, 6), 
              output=(-12, 12), listen=(0, 2), bypass=(0, 1))
 k_moves = {k: render(f"move_{k}", TONES, FS, par(**dict(dict(space=9) if k in ("shuffle", "bypass") else dict(attack=12) if k in ("length", "focus") else dict(), **{k: a})),
                      ["--realtime", *change(0.7, k, b), *change(1.2, k, a), *change(1.2 + 0.008, k, b), *change(1.7, k, a)]) for k, (a, b) in MOVES.items()}
+# the same while hits beside the centre play, which is when ATTACK works: thrown to and fro all the time
+SOFT = np.zeros((int(3.6 * FS), 2))      # (hits with nothing above 2 kHz in them)
+for j, q in enumerate(np.arange(0.4, 3.2, 0.25)):
+    ts = np.arange(int(0.3 * FS)) / FS
+    h = sum(a * np.sin(2 * np.pi * f * ts) * np.exp(-ts / d) * np.where(ts < r, 0.5 - 0.5 * np.cos(np.pi * ts / r), 1.0) for f, a, r, d in ((55, 0.35, 0.006, 0.09), (310, 0.21, 0.004, 0.05)))
+    SOFT[int(q * FS):int(q * FS) + len(h)] += np.stack([h, (0.5 if j % 2 else 0.25) * h], 1)
+AT_HITS = dict(attack=12, space=9, lowMono=2)
+k_still = {n: render("still", SOFT, FS, par(**dict(AT_HITS, **kw))) for n, kw in
+           {"all": {}, "SPACE -9": dict(space=-9), "SHUFFLE 150": dict(shuffle=150), "SHUFFLE 1500": dict(shuffle=1500), "LOW MONO off": dict(lowMono=0), "LOW MONO 300": dict(lowMono=6), "ATTACK -12": dict(attack=-12)}.items()}
+k_moving = {(k, b): render(f"moving_{k}{b}", SOFT, FS, par(**AT_HITS), ["--realtime", "--block", b, *[c for i, q in enumerate(np.arange(0.3, 3.3, dt)) for c in change(q, k, MOVES[k][i % 2])]])
+            for k in ("space", "shuffle", "lowMono", "attack") for b, dt in ((64, 0.0034), (512, 0.0235))}
 k_editor = render("editor", music(FS, 2.0), FS, par(**EVERYTHING), ["--editor"])
 
 print(f"{len(jobs)} renders", flush=True)
@@ -475,6 +502,31 @@ for fs, k in hit_rates.items():
 check("A10 the same at every sample rate", max(v.values()) - min(v.values()) < 0.25, ", ".join(f"{fs}: {g:+.2f} dB" for fs, g in v.items()))
 
 
+def lows(x, fs, below, at, seconds):
+    """Mean energy under `below` Hz in the first moments of the hits (the first hit left out)."""
+    y = sosfiltfilt(butter(4, below, "lowpass", fs=fs, output="sos"), x)
+    return np.mean([np.sum(y[i:i + int(seconds * fs)] ** 2) for i in at[1:]])
+
+
+place = {}                              # the side against the mid under 80 Hz in the first 30 ms: where the kick's body lies
+for (name, a, fs), k in beside.items():
+    y, at = out(k)[lat(k):], KICKS[fs][1]
+    place[(name, a, fs)] = 10 * np.log10(lows(side(y), fs, 80, at, 0.03) / lows(mid(y), fs, 80, at, 0.03))
+off = {q: place[q] - place[(q[0], 0, q[2])] for q in place if q[1] != 0}
+check(f"A11 a hit 6 dB to the left stays where SPACE and LOW MONO have put it, whatever ATTACK does to it ({len(off)} settings and rates)", max(map(abs, off.values())) < 0.5,
+      ", ".join(f"{name}: " + " / ".join(f"{off[(name, a, FS)]:+.2f}" for a in (6, 12, -12)) for name in BESIDE)
+      + " dB off at ATTACK +6 / +12 / -12; at the other rates at most " + f"{max(abs(e) for q, e in off.items() if q[0] in BESIDE_RATES):.2f}")
+v = {}
+for (sp, a), k in beside_snare.items():     # the same for a snare's body, with SPACE reaching up to 1500 Hz
+    y = sosfiltfilt(butter(4, [200, 1000], "bandpass", fs=FS, output="sos"), out(k)[lat(k):], axis=0)
+    v[(sp, a)] = 10 * np.log10(np.mean([np.sum(side(y)[i:i + int(0.03 * FS)] ** 2) for i in HITS["snare"][1][1:]]) / np.mean([np.sum(mid(y)[i:i + int(0.03 * FS)] ** 2) for i in HITS["snare"][1][1:]]))
+off = {(sp, a): v[(sp, a)] - v[(sp, 0)] for sp, a in v if a != 0}
+check("A12 ... and so does a snare between 200 and 1000 Hz, with SPACE up to 1500 Hz", max(map(abs, off.values())) < 0.5, ", ".join(f"SPACE {sp:+d} ATTACK {a:+d}: {e:+.2f} dB" for (sp, a), e in off.items()))
+if beside_double is not None:
+    v = np.max(np.abs(out(beside_double) - out(beside[("SPACE +6, LOW MONO 100", 12, FS)])))
+    check("A13 ... in 64-bit processing as well", v < 2e-7 and results[beside_double]["double"] == "1", f"{v:.1e}")
+
+
 # ======================================================================================= D the drive
 def tone(y, fs, f, seconds=1.0):
     n = int(fs * seconds)
@@ -562,5 +614,10 @@ for key, k in k_moves.items():         # two tones of 220 and 330 Hz have nothin
     v[key] = db(np.max(np.abs(sosfiltfilt(HIGH, y, axis=0)[int(0.6 * FS):int(1.9 * FS)]))) - db(np.max(np.abs(y)))
 check("K20 no clicks: every control thrown from end to end and back while tones play; above 1.5 kHz, against the tones", max(v.values()) < -70.0,
       ", ".join(f"{k} {r:.0f} dB" for k, r in v.items()))
+HIGH = butter(6, 2000, "highpass", fs=FS, output="sos")
+v = {key: db(np.max(np.abs(sosfiltfilt(HIGH, out(k), axis=0)))) - db(np.max(np.abs(out(k)))) for d in (k_still, k_moving) for key, k in d.items()}
+still = max(v[k] for k in k_still)
+check("K21 ... nor while hits beside the centre play and ATTACK raises them: above 2 kHz, against the hits", max(v[k] for k in k_moving) < -70.0,
+      f"standing still at most {still:.0f} dB; thrown to and fro: " + ", ".join(f"{NAMES[k]} (blocks of {b}) {v[(k, b)]:.0f} dB" for k, b in k_moving))
 print(f"\n{checks} checks, {fails} failed", flush=True)
 sys.exit(1 if fails else 0)

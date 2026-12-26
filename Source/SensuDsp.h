@@ -7,7 +7,8 @@
 //   mid  = (L + R) / 2:  three bands that add up to the mid again; each is raised at the onsets that lie in the centre
 //                        -> DRIVE (4x oversampled; only what it adds passes through the oversampling's filters)
 //   side = (L - R) / 2:  SPACE and LOW MONO (linear phase), WIDTH; onsets that come from a place between the centre and
-//                        a side are raised here by as much as in the mid, so that they stay where they are
+//                        a side are raised here by as much as in the mid, so that they stay where they are: what is raised
+//                        is the side as SPACE and LOW MONO leave it
 //
 // Every filter has linear phase and everything is late by the same number of samples (the latency), so nothing turns the
 // phase of the sides against the centre's. WIDTH, SPACE and LOW MONO do not touch L + R at all. With every control at its
@@ -213,7 +214,7 @@ struct DriveCurve
 };
 
 //==============================================================================
-/** The side's filters for one setting of SHUFFLE and LOW MONO. All three low-passes have linear phase and end up late by
+/** The side's filters for one setting of SHUFFLE and LOW MONO. All the low-passes have linear phase and end up late by
     the engine's latency. */
 struct SideFilters
 {
@@ -221,8 +222,9 @@ struct SideFilters
     /** New settings, as if the filters had been running with them all along: they are run over the side's past. */
     void set (double shuffleHz, int lowMono, const History& side) noexcept;
     void clear() noexcept;
-    /** The side with the shelf (its gain minus one) and the high-pass on it. `side`: its newest value is the newest input. */
-    double process (const History& side, double shelfMinusOne) noexcept;
+    /** The side with the shelf (its gain minus one) and the high-pass on it. `side`: its newest value is the newest input.
+        changed: what the two of them have changed in it, taken apart into the onsets' three bands. */
+    double process (const History& side, double shelfMinusOne, double (&changed)[kNumBands]) noexcept;
 
     double shuffleHz = kShuffleDefaultHz;
     int lowMono = 0;
@@ -231,6 +233,7 @@ private:
     double fs = 48000.0;
     int latency = 0;
     SmoothLowpass shelf, low, both;                   // SHUFFLE, LOW MONO, and the two of them in a row
+    SmoothLowpass shelfIn[2], lowIn, bothIn;          // each in a row with the bands' 160 Hz (the shelf also with 2.5 kHz)
 };
 
 /** The onsets of one band. */
@@ -314,7 +317,8 @@ private:
     int latency = 0, blockMax = 512, scopeStep = 1;
     bool isStereo = true;
 
-    History midPast, sidePast, midDone, sharePast, bandPast[2][kNumBands];
+    History midPast, sidePast, midDone, bandPast[2][kNumBands];
+    History shareGain[kNumBands];                     // by how much the onsets raise the side's bands (the gain minus one)
     SmoothLowpass split[2][2];                        // mid / side; 160 Hz / 2.5 kHz
     int splitDelay = 0, splitLate = 0;                // of the 160 Hz filter; how much later the other one gets its input
     OnsetBand onset[kNumBands];

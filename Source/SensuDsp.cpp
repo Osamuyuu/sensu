@@ -29,8 +29,8 @@ namespace
 
     int samples (double seconds, double fs) noexcept { return std::max (1, (int) std::floor (seconds * fs + 0.5)); }
 
-    /** SHUFFLE and LOW MONO in a row are, to a fraction of a percent, one such low-pass whose square of the length is the
-        sum of the two's squares. */
+    /** Two of these low-passes in a row (SHUFFLE, LOW MONO, the bands' limits) are nearly one whose square of the length is
+        the sum of the two's squares: its gain is 0.016 off at most. */
     double bothHz (double a, double b) noexcept { return 1.0 / std::sqrt (1.0 / (a * a) + 1.0 / (b * b)); }
 }
 
@@ -227,13 +227,16 @@ void SideFilters::prepare (double sampleRate, int latencySamples)
     shelf.prepare (kShuffleMinHz, fs);
     low.prepare (kLowMonoHz[1], fs);
     both.prepare (bothHz (kShuffleMinHz, kLowMonoHz[1]), fs);
+    for (int k = 0; k < 2; ++k)
+        shelfIn[k].prepare (bothHz (kShuffleMinHz, kSplitHz[k]), fs);
+    lowIn.prepare (bothHz (kLowMonoHz[1], kSplitHz[0]), fs);
+    bothIn.prepare (bothHz (bothHz (kShuffleMinHz, kLowMonoHz[1]), kSplitHz[0]), fs);
 }
 
 void SideFilters::clear() noexcept
 {
-    shelf.clear();
-    low.clear();
-    both.clear();
+    for (auto* f : { &shelf, &low, &both, &shelfIn[0], &shelfIn[1], &lowIn, &bothIn })
+        f->clear();
 }
 
 void SideFilters::set (double hz, int mono, const History& side) noexcept
@@ -248,19 +251,34 @@ void SideFilters::set (double hz, int mono, const History& side) noexcept
             f.process (side.ago (late + k));
     };
     start (shelf, shuffleHz);
+    for (int k = 0; k < 2; ++k)
+        start (shelfIn[k], bothHz (shuffleHz, kSplitHz[k]));
     if (lowMono > 0)
     {
-        start (low, kLowMonoHz[lowMono]);
-        start (both, bothHz (shuffleHz, kLowMonoHz[lowMono]));
+        const double lowHz = kLowMonoHz[lowMono], together = bothHz (shuffleHz, lowHz);
+        start (low, lowHz);
+        start (both, together);
+        start (lowIn, bothHz (lowHz, kSplitHz[0]));
+        start (bothIn, bothHz (together, kSplitHz[0]));
     }
 }
 
-double SideFilters::process (const History& side, double shelfMinusOne) noexcept
+double SideFilters::process (const History& side, double shelfMinusOne, double (&changed)[kNumBands]) noexcept
 {
-    const double below = shelf.process (side.ago (latency - shelf.delay()));
+    auto run = [this, &side] (SmoothLowpass& f) { return f.process (side.ago (latency - f.delay())); };
+    const double below = run (shelf), upTo2500 = run (shelfIn[1]);
     double y = side.ago (latency) + shelfMinusOne * below;
+    changed[0] = shelfMinusOne * run (shelfIn[0]);
+    changed[1] = shelfMinusOne * upTo2500;
+    changed[2] = shelfMinusOne * (below - upTo2500);
     if (lowMono > 0)
-        y -= low.process (side.ago (latency - low.delay())) + shelfMinusOne * both.process (side.ago (latency - both.delay()));
+    {
+        const double taken = run (low) + shelfMinusOne * run (both);      // (300 Hz at most: none of it lies over 2.5 kHz)
+        y -= taken;
+        changed[0] -= run (lowIn) + shelfMinusOne * run (bothIn);
+        changed[1] -= taken;
+    }
+    changed[1] -= changed[0];
     return y;
 }
 
@@ -427,7 +445,7 @@ void Engine::prepare (double hostRate, int maxBlock, bool stereo, int oversampli
 
     // the latency: what the mid needs, or the side's longest filter if that is longer
     SmoothLowpass longest;
-    longest.prepare (bothHz (kShuffleMinHz, kLowMonoHz[1]), fs);
+    longest.prepare (bothHz (bothHz (kShuffleMinHz, kLowMonoHz[1]), kSplitHz[0]), fs);
     latency = std::max (splitDelay + look + driveDelay, longest.delay());
     midWait = shareWait = latency - splitDelay - look;
 
@@ -436,10 +454,12 @@ void Engine::prepare (double hostRate, int maxBlock, bool stereo, int oversampli
     midPast.prepare (splitDelay + look + 1);
     sidePast.prepare (latency + longest.length() + 1);
     midDone.prepare (midWait + 1);
-    sharePast.prepare (shareWait + 1);
-    for (auto& q : bandPast)
-        for (auto& h : q)
-            h.prepare (look + 1);
+    for (int k = 0; k < kNumBands; ++k)
+    {
+        shareGain[k].prepare (shareWait + 1);
+        bandPast[0][k].prepare (look + 1);
+        bandPast[1][k].prepare (look + shareWait + 1);
+    }
     for (auto& q : onsetPast)
         for (int k = 0; k < kNumBands; ++k)
             q[k].prepare (onsetWait[k] + 1);
@@ -469,7 +489,7 @@ void Engine::prepare (double hostRate, int maxBlock, bool stereo, int oversampli
 
 void Engine::reset (const EngineSettings& s) noexcept
 {
-    for (auto* h : { &midPast, &sidePast, &midDone, &sharePast, &dry[0], &dry[1] })
+    for (auto* h : { &midPast, &sidePast, &midDone, &shareGain[0], &shareGain[1], &shareGain[2], &dry[0], &dry[1] })
         h->clear();
     for (int q = 0; q < 2; ++q)
     {
@@ -571,8 +591,8 @@ const double* Engine::processInput (const double* const* in, int n) noexcept
                 bandPast[q][k].push (now[q][k]);
         }
 
-        // the onsets: what is added to the mid, and to the side for sounds that lie between the centre and a side
-        double centre = midPast.ago (splitDelay + look), share = 0.0;
+        // the onsets: what is added to the mid, and by how much the side is raised for sounds that lie between the centre and a side
+        double centre = midPast.ago (splitDelay + look);
         for (int k = 0; k < kNumBands; ++k)
         {
             double em = 0.0, es = 0.0;
@@ -582,6 +602,7 @@ const double* Engine::processInput (const double* const* in, int n) noexcept
             em = onsetPast[0][k].ago (onsetWait[k]);
             es = onsetPast[1][k].ago (onsetWait[k]);
             const double db = attack[k].next();
+            shareGain[k].push (db != 0.0 && es > 0.0 ? dbToGain (db * es) - 1.0 : 0.0);
             if (db == 0.0)
                 continue;
             if (em > 0.0)
@@ -590,25 +611,30 @@ const double* Engine::processInput (const double* const* in, int n) noexcept
                 if (std::abs (db * em) > std::abs (largest))
                     largest = db * em;
             }
-            if (es > 0.0)
-                share += (dbToGain (db * es) - 1.0) * bandPast[1][k].ago (look);
         }
         midDone.push (centre);
-        sharePast.push (share);
         mid[(size_t) i] = midDone.ago (midWait - driveDelay);
         midLate[(size_t) i] = midDone.ago (midWait);
 
         if (isStereo)
         {
             const double shelf = space.next(), w = width.next();
-            double y = filters[current].process (sidePast, shelf);
+            double changed[kNumBands] = {};
+            double y = filters[current].process (sidePast, shelf, changed);
             if (fadeLeft > 0)
             {
-                const double old = filters[1 - current].process (sidePast, shelf);
-                y += (old - y) * smooth01 ((double) fadeLeft / (fadeSamples + 1));
+                double before[kNumBands] = {};
+                const double old = filters[1 - current].process (sidePast, shelf, before);
+                const double f = smooth01 ((double) fadeLeft / (fadeSamples + 1));
+                y += (old - y) * f;
+                for (int k = 0; k < kNumBands; ++k)
+                    changed[k] += (before[k] - changed[k]) * f;
                 --fadeLeft;
             }
-            side[(size_t) i] = w * (y + sharePast.ago (shareWait));
+            double share = 0.0;
+            for (int k = 0; k < kNumBands; ++k)
+                share += shareGain[k].ago (shareWait) * (bandPast[1][k].ago (look + shareWait) + changed[k]);
+            side[(size_t) i] = w * (y + share);
         }
 
         gainNow[(size_t) i] = driveGain.next();
