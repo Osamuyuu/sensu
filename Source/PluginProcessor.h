@@ -47,14 +47,15 @@ public:
     //==============================================================================
     // Undo / Redo and the A / B slots (message thread), on every setting except Bypass and Listen. A step is taken when a
     // control starts being moved (a parameter gesture), and it belongs to that control (an A / B switch: to all of
-    // them). Automation played by the host has no gesture: it adds no step, and Undo / Redo leave alone what it moved.
+    // them, Copy to B / A: to the slot it overwrites). Automation played by the host has no gesture: it adds no step, and
+    // Undo / Redo leave alone what it moved.
     bool canUndo() const;
     bool canRedo() const;
     void undo();
     void redo();
     int getActiveSlot() const;
     void setActiveSlot (int slot);      // 0 = A, 1 = B; B starts as a copy of A the first time
-    void copyActiveSlotToOther();
+    void copyActiveSlotToOther();       // (no step if both hold the same already)
     int getHistorySizeForTesting() const;
     /** Tests only: replaces the millisecond clock that tells one move of a control from the next (Undo) and
         running audio from stopped audio (reset() during the fade to Bypass). Set it before the processor is used. */
@@ -81,15 +82,16 @@ public:
     const sensu::Engine& getEngine() const noexcept { return engine; }
 
 private:
-    /** One bit per entry of compareList: the parameters an undo step belongs to. */
+    /** One bit per entry of compareList: the parameters an undo step belongs to; and one for the slot that is not active. */
     using Mask = juce::uint32;
-    static constexpr Mask kAllParameters = ~(Mask) 0;
+    static constexpr Mask kOtherSlot = (Mask) 1 << 31, kAllParameters = ~kOtherSlot;
 
     struct Snapshot
     {
         std::vector<float> values;   // normalised, in the order of compareList
+        std::vector<float> other;    // ... of the slot that is not active (empty = not used yet)
         int slot = 0;
-        /** Another slot, or another value of a parameter in the mask. */
+        /** Another slot, or another value of something in the mask. */
         bool differsFrom (const Snapshot&, Mask) const noexcept;
     };
     struct Step

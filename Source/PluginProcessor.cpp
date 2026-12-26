@@ -345,7 +345,8 @@ bool SensuAudioProcessor::Snapshot::differsFrom (const Snapshot& o, Mask mask) c
     for (size_t i = 0; i < values.size(); ++i)
         if (((mask >> i) & 1u) != 0 && std::abs (values[i] - o.values[i]) > 1.0e-6f)
             return true;
-    return false;
+    return (mask & kOtherSlot) != 0 && ! std::equal (other.begin(), other.end(), o.other.begin(), o.other.end(),
+                                                     [] (float a, float b) { return std::abs (a - b) <= 1.0e-6f; });
 }
 
 SensuAudioProcessor::Snapshot SensuAudioProcessor::capture() const
@@ -356,6 +357,7 @@ SensuAudioProcessor::Snapshot SensuAudioProcessor::capture() const
         s.values.push_back (rp->getValue());
     const juce::ScopedLock sl (compareLock);
     s.slot = activeSlot;
+    s.other = slotValues[1 - activeSlot];
     return s;
 }
 
@@ -370,6 +372,8 @@ void SensuAudioProcessor::apply (const Snapshot& s, Mask mask)
             slotValues[activeSlot] = current.values;   // leaving a slot (undoing an A / B switch) keeps what it held
             activeSlot = s.slot;
         }
+        if ((mask & kOtherSlot) != 0)
+            slotValues[1 - activeSlot] = s.other;
     }
     const SettingsChange change (*this);
     applying = true;
@@ -467,7 +471,7 @@ bool SensuAudioProcessor::canRedo() const
     return ! redoStack.empty() && ! changedSinceApply (cur);
 }
 
-// (Undo, Redo and an A / B switch come between two moves of one control: the move after one of them is a step of
+// (Undo, Redo, an A / B switch and a Copy come between two moves of one control: the move after one of them is a step of
 //  its own, however soon it follows the move before)
 void SensuAudioProcessor::undo()
 {
@@ -500,7 +504,7 @@ void SensuAudioProcessor::applyStep (const Step& target, int slotBefore)
         lastApplied = now;
         touched = 0;
     }
-    if (now.slot != slotBefore)
+    if (now.slot != slotBefore || (target.mask & kOtherSlot) != 0)
         savedStateChanged();
 }
 
@@ -548,7 +552,7 @@ void SensuAudioProcessor::setActiveSlot (int slot)
     {
         const juce::ScopedLock sl (compareLock);
         pushUndoStep (cur, kAllParameters);
-        touched = kAllParameters;
+        touched |= kAllParameters;
         slotValues[activeSlot] = cur.values;
         if (slotValues[slot].empty())
             slotValues[slot] = cur.values;
@@ -563,8 +567,15 @@ void SensuAudioProcessor::setActiveSlot (int slot)
 void SensuAudioProcessor::copyActiveSlotToOther()
 {
     const auto cur = capture();
+    auto copied = cur;
+    copied.other = cur.values;
+    if (! copied.differsFrom (cur, kOtherSlot))
+        return;
+    lastGestureIndex = -1;
     {
         const juce::ScopedLock sl (compareLock);
+        pushUndoStep (cur, kOtherSlot);
+        touched |= kOtherSlot;
         slotValues[activeSlot] = cur.values;
         slotValues[1 - activeSlot] = cur.values;
     }

@@ -2010,6 +2010,137 @@ static int processorTests()
     auto texts = [] (const Slots& s) { return String (s.active == 0 ? "A" : "B") + " active, WIDTH A " + String (s.width (0), 1) + " B " + String (s.width (1), 1); };
 
     say ("processor tests, part 2:");
+    // ================================================================ U20 Copy to B / A is a step of the history
+    {
+        auto p = twoSlots();
+        HostListener host;
+        p->addListener (&host);
+        const auto before = slotsOf (*p);
+        check ("U20 a project with two slots opens as it was saved", before.active == 0 && before.width (0) == 3.0f && before.width (1) == -4.0f && ! p->canUndo(), texts (before));
+        p->copyActiveSlotToOther();
+        const auto copied = slotsOf (*p);
+        check ("U20 Copy to B: B is A", copied.active == 0 && copied.width (0) == 3.0f && copied.width (1) == 3.0f && host.stateChanges == 1, texts (copied));
+        check ("U20 ... one step to undo, none to redo", p->canUndo() && ! p->canRedo() && p->getHistorySizeForTesting() == 1);
+        p->undo();
+        check ("U20 Undo: B as it was, A active", slotsOf (*p) == before, texts (slotsOf (*p)));
+        check ("U20 ... the host was told", host.stateChanges == 2, String (host.stateChanges - 1) + " times");
+        check ("U20 ... nothing left to undo, one to redo", ! p->canUndo() && p->canRedo());
+        p->redo();
+        check ("U20 Redo: copied again", slotsOf (*p) == copied && host.stateChanges == 3 && p->canUndo() && ! p->canRedo(), texts (slotsOf (*p)));
+        p->copyActiveSlotToOther();
+        check ("U20 Copy with both slots alike: no step, and nothing to tell the host", p->getHistorySizeForTesting() == 1 && host.stateChanges == 3, String (p->getHistorySizeForTesting()) + " steps");
+        p->removeListener (&host);
+    }
+    {
+        // step by step through moves, switches and Copy, all the way back and forth again
+        auto p = twoSlots();
+        std::vector<Slots> path { slotsOf (*p) };
+        auto step = [&] (std::function<void()> f) { f(); path.push_back (slotsOf (*p)); };
+        step ([&] { move (*p, pid::width, 5.0f); });
+        step ([&] { p->copyActiveSlotToOther(); });
+        step ([&] { p->setActiveSlot (1); });
+        step ([&] { move (*p, pid::output, -2.0f); });
+        step ([&] { move (*p, pid::width, 7.0f); });
+        step ([&] { p->copyActiveSlotToOther(); });
+        step ([&] { p->setActiveSlot (0); });
+        step ([&] { move (*p, pid::lowMono, 3.0f); });
+        int wrong = 0;
+        for (size_t k = path.size() - 1; k-- > 0;)
+        {
+            p->undo();
+            wrong += slotsOf (*p) == path[k] ? 0 : 1;
+        }
+        check ("U20 moves, switches and Copy: every Undo goes one step back", wrong == 0 && ! p->canUndo(), String (wrong) + " of " + String ((int) path.size() - 1) + " wrong");
+        wrong = 0;
+        for (size_t k = 1; k < path.size(); ++k)
+        {
+            p->redo();
+            wrong += slotsOf (*p) == path[k] ? 0 : 1;
+        }
+        check ("U20 ... every Redo one step forth", wrong == 0 && ! p->canRedo(), String (wrong) + " of " + String ((int) path.size() - 1) + " wrong");
+    }
+    {
+        // B not in use yet: Undo makes it unused again, so that it still starts as a copy of A
+        auto p = make (2);
+        p->copyActiveSlotToOther();
+        const bool used = ! slotsOf (*p).v[1].empty();
+        p->undo();
+        const bool unused = slotsOf (*p).v[1].empty();
+        move (*p, pid::width, 5.0f);
+        p->setActiveSlot (1);
+        check ("U20 Copy to a B that is not in use yet, Undo: B starts as a copy of A again", used && unused && get (*p, pid::width) == 5.0f, "WIDTH " + String (get (*p, pid::width), 1));
+    }
+    {
+        // two quick moves of one control are one step, unless a Copy comes between them
+        auto p = twoSlots();
+        move (*p, pid::width, 1.0f, 100);
+        move (*p, pid::width, 2.0f, 100);
+        const int together = p->getHistorySizeForTesting();
+        p->copyActiveSlotToOther();
+        move (*p, pid::width, 6.0f, 100);
+        const int all = p->getHistorySizeForTesting();
+        p->undo();
+        const auto a = slotsOf (*p);
+        p->undo();
+        const auto b = slotsOf (*p);
+        check ("U20 Copy between two quick moves of a knob: the second one is a step of its own", together == 1 && all == 3 && a.width (0) == 2.0f && a.width (1) == 2.0f && b.width (0) == 2.0f && b.width (1) == -4.0f,
+               String (together) + " step, then " + String (all) + "; " + texts (a) + "; " + texts (b));
+    }
+    {
+        // a step that was undone can be redone only as long as nothing else has been done: a Copy is something
+        auto p = twoSlots();
+        move (*p, pid::width, 5.0f);
+        p->undo();
+        const bool can = p->canRedo();
+        p->copyActiveSlotToOther();
+        const bool after = p->canRedo();
+        p->setActiveSlot (1);
+        p->setActiveSlot (0);
+        check ("U20 no Redo of older steps after a Copy, nor after going to B and back", can && ! after && ! p->canRedo());
+    }
+    {
+        Random rng (20);
+        int runs = 0, wrongUndo = 0, wrongRedo = 0, steps = 0;
+        for (; runs < 60; ++runs)
+        {
+            auto p = twoSlots();
+            std::vector<Slots> path { slotsOf (*p) };
+            for (int k = 0; k < 12; ++k)
+            {
+                const int what = rng.nextInt (6);
+                if (what == 0)
+                    p->setActiveSlot (1 - p->getActiveSlot());
+                else if (what <= 2)
+                    p->copyActiveSlotToOther();
+                else
+                {
+                    const String ids[] = { pid::width, pid::space, pid::attack, pid::output };
+                    move (*p, ids[rng.nextInt (4)], (float) (rng.nextInt (17) - 8));
+                }
+                const auto now = slotsOf (*p);
+                if (! (now == path.back()))         // (a move to the value it had, a Copy of equal slots: nothing to undo)
+                    path.push_back (now);
+            }
+            steps += (int) path.size() - 1;
+            bool back = true, forth = true;
+            for (size_t k = path.size() - 1; k-- > 0;)
+            {
+                p->undo();
+                back = back && slotsOf (*p) == path[k];
+            }
+            back = back && ! p->canUndo();
+            for (size_t k = 1; k < path.size(); ++k)
+            {
+                p->redo();
+                forth = forth && slotsOf (*p) == path[k];
+            }
+            wrongUndo += back ? 0 : 1;
+            wrongRedo += forth ? 0 : 1;
+        }
+        check ("U20 random moves, switches and Copy: all undone, all redone", wrongUndo == 0 && wrongRedo == 0,
+               String (runs) + " runs, " + String (steps) + " steps; wrong: " + String (wrongUndo) + " back, " + String (wrongRedo) + " forth");
+    }
+
     // ================================================================ U21 MATCH: what it counts
     {
         const auto music = makeSignal (sr, 6.0);
