@@ -560,8 +560,9 @@ void LitWord::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat();
     g.setColour (p.alarm.withMultipliedAlpha (brightness));
     g.fillRoundedRectangle (r, 4.0f);
+    // while the red goes out the word is written in whichever is the clearer of its two colours, never in a mixture of them
     g.setFont (nameFont (textSize));
-    g.setColour (p.alarmText.withMultipliedAlpha (brightness));
+    g.setColour (brightness > 0.64f ? p.alarmText : p.ink);
     g.drawText (text, r, juce::Justification::centred, false);
 }
 

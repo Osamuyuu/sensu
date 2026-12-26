@@ -2147,6 +2147,23 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             const auto ground = lit.getPixelAt (3, lit.getHeight() / 2);
             check1 (String ("U24 ") + viewName (v) + ", over 0 dBFS: OVER lights up with its lamp, the word on red", dark && view->overLamp.getBrightness() == 1.0f
                         && view->overWord.getBrightness() == 1.0f && measure::contrast (ground, pal().alarm) < 1.02f && view->overWord.isVisible());
+            for (auto t : { ThemeId::Sakura, ThemeId::Dark })
+            {
+                theme.setTheme (t);
+                float least = 99.0f, at = 0.0f;
+                for (float b : { 0.9f, 0.7f, 0.65f, 0.6f, 0.5f, 0.35f, 0.2f })
+                {
+                    view->overWord.setBrightness (b);
+                    for (const auto& q : measure::look ([&] (Graphics& g) { drawFaceplate (g, pal(), panelLayout (v)); }, *view, 2.0f).texts)
+                        if (q.owner == &view->overWord && q.contrast < least)
+                        {
+                            least = q.contrast;
+                            at = b;
+                        }
+                }
+                check1 (String ("U24 ... ") + themeName (t) + ": while the red goes out the word stays clear, at least " + String (least, 2) + " : 1 (3 wanted, at " + String (at, 2) + ")", least >= 3.0f && least < 90.0f);
+            }
+            theme.setTheme (ThemeId::Sakura);
         }
         theme.setView (ViewId::Simple);
         // nothing is redrawn at rest here either
@@ -2335,10 +2352,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     p->setValueNotifyingHost (p->getDefaultValue());
                 for (const auto& [id, x] : std::initializer_list<std::pair<String, float>> { { pid::width, 5.0f }, { pid::attack, 9.0f }, { pid::space, 3.0f }, { pid::lowMono, 2.0f }, { pid::drive, 25.0f } })
                     setP (id, x);
-                audioGain = 0.6f;
-                runAudio (2.6);
+                audioGain = 0.3f;
+                runAudio (3.6);
                 for (int k = 0; k < 200 && std::abs (view->attackRing.getShownDb()) < 6.0f; ++k)
                     runAudio (0.011);
+                check1 (label + ": music plays, the ring is on, OVER is out", std::abs (view->attackRing.getShownDb()) >= 6.0f && view->overLamp.getBrightness() == 0.0f);
                 const auto pic = judge (*view, "playing");
 
                 // the shapes that say something: each against what it lies on
