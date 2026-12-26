@@ -284,10 +284,13 @@ float knobAngle (int knob, float value) noexcept
     return rad (-geo::kRotaryHalf + 2.0f * geo::kRotaryHalf * p);
 }
 
-// The numbers at both ends of a small knob's scale stand right under their marks: the next knob's are close by.
-static float endLabelShift (float angle) noexcept
+// The numbers at both ends of a small knob's scale stand right under their marks, because the next knob's are close by, and
+// all of a row on one line.
+static juce::Rectangle<float> endLabel (juce::Rectangle<float> box, juce::Point<float> knob, float angle, float size) noexcept
 {
-    return std::abs (angle) < rad (geo::kRotaryHalf - 1.0f) ? 0.0f : angle > 0.0f ? -geo::kEndLabelIn : geo::kEndLabelIn;
+    if (std::abs (angle) < rad (geo::kRotaryHalf - 1.0f))
+        return box;
+    return box.withCentre ({ box.getCentreX() + (angle > 0.0f ? -geo::kEndLabelIn : geo::kEndLabelIn) * size, knob.y + geo::kEndLabelDy * size });
 }
 
 juce::Rectangle<float> knobLabelBox (const KnobPlace& at, int knob, int k)
@@ -295,8 +298,8 @@ juce::Rectangle<float> knobLabelBox (const KnobPlace& at, int knob, int k)
     const auto& s = knobSpec (knob);
     const auto& l = s.labels[(size_t) k];
     const float a = knobAngle (knob, l.first);
-    return labelBox (at.centre, a, l.second, (s.scaleRadius() + (s.big ? 11.0f : 9.0f)) * at.size, at.scaleText)
-             .translated (s.big ? 0.0f : endLabelShift (a) * at.size, 0.0f);
+    const auto box = labelBox (at.centre, a, l.second, (s.scaleRadius() + (s.big ? 11.0f : 9.0f)) * at.size, at.scaleText);
+    return s.big ? box : endLabel (box, at.centre, a, at.size);
 }
 
 juce::Rectangle<float> wellBox (juce::Point<float> c, bool big)
@@ -326,7 +329,7 @@ juce::String lowMonoLabel (int k)
 juce::Rectangle<float> lowMonoLabelBox (int k)
 {
     const float a = rad (lowMonoAngleDeg (kLowMonoLabelAt[k]));
-    return labelBox (lowMonoCentre(), a, lowMonoLabel (k), geo::kDotR + 7.0f).translated (endLabelShift (a), 0.0f);
+    return endLabel (labelBox (lowMonoCentre(), a, lowMonoLabel (k), geo::kDotR + 7.0f), lowMonoCentre(), a, 1.0f);
 }
 
 //==============================================================================
