@@ -110,7 +110,7 @@ namespace
     {
         PanelLayout at;
         at.view = ViewId::Simple;
-        for (auto [k, x] : { std::pair<int, float> { kWidthKnob, 201.0f }, { kAttackKnob, 999.0f } })
+        for (auto [k, x] : std::initializer_list<std::pair<int, float>> { { kWidthKnob, 201.0f }, { kAttackKnob, 999.0f } })
         {
             auto& q = at.knobs[k];
             q.shown = true;

@@ -110,7 +110,7 @@ MainView::MainView (SensuAudioProcessor& p) : proc (p)
     setHint (lowMonoWell(), "LOW MONO" + typeHint);
 
     setHint (fan, ko (u8"부채가 펼쳐진 만큼이 지금 좌우 폭입니다. 점선은 들어온 소리의 폭, 점은 소리의 위치 (위 = 가운데, L·R = 한쪽 끝)"));
-    setHint (correlation, ko (u8"좌우가 얼마나 닮았는지 — +1 = 모노, 0 = 서로 다름. 0 아래로 내려가면 모노로 들을 때 소리가 비어 보입니다"));
+    setHint (correlation, ko (u8"좌우가 얼마나 닮았는지 — 오른쪽 끝(+1) = 모노, 가운데(0) = 서로 다름. 빨간 쪽에 머물면 모노로 들을 때 소리가 비어 보입니다"));
     setHint (loudness, ko (u8"LOUDNESS — 들어온 소리보다 얼마나 커졌는지 (OUTPUT 앞에서, 최근 10초). MATCH를 누르면 이만큼 되돌립니다"));
     setHint (matchButton, ko (u8"MATCH — OUTPUT을 맞춰 켜기 전과 같은 크기로 만듭니다. 커져서 좋게 들리는 착각 없이 비교할 수 있습니다"));
     setHint (monoButton, ko (u8"MONO — 모노로 합친 소리를 들어 봅니다. 다시 누르면 스테레오. 내보낼 때와 프로젝트를 열 때는 늘 스테레오입니다"));
