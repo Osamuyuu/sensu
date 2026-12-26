@@ -284,11 +284,19 @@ float knobAngle (int knob, float value) noexcept
     return rad (-geo::kRotaryHalf + 2.0f * geo::kRotaryHalf * p);
 }
 
+// The numbers at both ends of a small knob's scale stand right under their marks: the next knob's are close by.
+static float endLabelShift (float angle) noexcept
+{
+    return std::abs (angle) < rad (geo::kRotaryHalf - 1.0f) ? 0.0f : angle > 0.0f ? -geo::kEndLabelIn : geo::kEndLabelIn;
+}
+
 juce::Rectangle<float> knobLabelBox (const KnobPlace& at, int knob, int k)
 {
     const auto& s = knobSpec (knob);
     const auto& l = s.labels[(size_t) k];
-    return labelBox (at.centre, knobAngle (knob, l.first), l.second, (s.scaleRadius() + (s.big ? 11.0f : 9.0f)) * at.size, at.scaleText);
+    const float a = knobAngle (knob, l.first);
+    return labelBox (at.centre, a, l.second, (s.scaleRadius() + (s.big ? 11.0f : 9.0f)) * at.size, at.scaleText)
+             .translated (s.big ? 0.0f : endLabelShift (a) * at.size, 0.0f);
 }
 
 juce::Rectangle<float> wellBox (juce::Point<float> c, bool big)
@@ -317,7 +325,8 @@ juce::String lowMonoLabel (int k)
 
 juce::Rectangle<float> lowMonoLabelBox (int k)
 {
-    return labelBox (lowMonoCentre(), rad (lowMonoAngleDeg (kLowMonoLabelAt[k])), lowMonoLabel (k), geo::kDotR + 7.0f);
+    const float a = rad (lowMonoAngleDeg (kLowMonoLabelAt[k]));
+    return labelBox (lowMonoCentre(), a, lowMonoLabel (k), geo::kDotR + 7.0f).translated (endLabelShift (a), 0.0f);
 }
 
 //==============================================================================

@@ -28,6 +28,7 @@ namespace geo
     constexpr float kSmallWellW = 90.0f, kSmallWellDy = 53.0f, kSmallCaptionDy = 82.0f;
     constexpr float kDotR = 38.0f;                            // the detent dots of LOW MONO
     constexpr float kRingR = 58.0f, kRingW = 4.0f;            // the ring around ATTACK that shows what it does
+    constexpr float kEndLabelIn = 5.0f;                      // how far the numbers at the ends of a small scale stand in
     constexpr float kRotaryHalf = 135.0f;
     constexpr float kRotaryStart = 3.9269908169872414f, kRotaryEnd = 8.6393797973719312f;   // 1.25 pi .. 2.75 pi (7 to 5 o'clock)
 

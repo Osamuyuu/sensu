@@ -2468,6 +2468,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             setP (pid::space, 3.0f);
             runAudio (0.6);
             int bad = 0, looked = 0;
+            float closest = 1.0e6f;
             for (float s : kScales)
                 for (int state = 0; state < 2; ++state)
                 {
@@ -2489,14 +2490,22 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                             say ("    " + String (roundToInt (100.0f * s)) + " %: '" + t.text + "' at " + t.ink.toString() + " reaches past " + room.toString());
                         }
                         for (size_t j = i + 1; j < texts.size(); ++j)
-                            if (t.ink.expanded (1.0f).intersects (texts[j].ink))
+                        {
+                            const auto& u = texts[j];
+                            if (t.ink.expanded (1.0f).intersects (u.ink))
                             {
                                 ++bad;
-                                say ("    " + String (roundToInt (100.0f * s)) + " %: '" + t.text + "' over '" + texts[j].text + "'");
+                                say ("    " + String (roundToInt (100.0f * s)) + " %: '" + t.text + "' over '" + u.text + "'");
                             }
+                            // two scales side by side must not read as one number: "+9 150"
+                            const bool sameRow = t.ink.getY() < u.ink.getBottom() && u.ink.getY() < t.ink.getBottom();
+                            if (t.owner == nullptr && u.owner == nullptr && sameRow)
+                                closest = jmin (closest, jmax (u.ink.getX() - t.ink.getRight(), t.ink.getX() - u.ink.getRight()));
+                        }
                     }
                 }
             check1 (String ("U26 ") + viewName (v) + ", all five UI scales: no text over another one, none cut off (" + String (looked) + " texts)", bad == 0 && looked > 100);
+            check1 (String ("U26 ") + viewName (v) + ": two texts side by side on the panel are at least 12 px apart (" + String (closest, 1) + ")", closest >= 12.0f);
         }
         pm->editorBeingDeleted (em.get());
         em.reset();
