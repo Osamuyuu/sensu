@@ -79,10 +79,11 @@ void SensuLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
         else if (over)  c = c.interpolatedWith (p.accent, 0.15f);
     }
     const float corner = 5.0f;
-    g.setColour (c.withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.55f));
+    g.setColour (c.withMultipliedAlpha (b.isEnabled() ? 1.0f : kOffAlpha));
     g.fillRoundedRectangle (r, corner);
-    g.setColour (p.wellLine);
-    g.drawRoundedRectangle (r, corner, 1.0f);
+    // what is on has an edge of its own, not only another shade
+    g.setColour (b.getToggleState() ? p.buttonOnLine : p.wellLine);
+    g.drawRoundedRectangle (b.getToggleState() ? r.reduced (0.5f) : r, corner, b.getToggleState() ? 2.0f : 1.0f);
 }
 
 // JUCE squeezes button text sideways (down to 70 %) when it thinks it might not fit; draw it at its true width
@@ -90,12 +91,12 @@ void SensuLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, b
 {
     const auto& p = pal();
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    g.setColour ((b.getToggleState() ? p.buttonOnText : p.wellText).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.45f));
+    g.setColour ((b.getToggleState() ? p.buttonOnText : p.wellText).withMultipliedAlpha (b.isEnabled() ? 1.0f : kOffAlpha));
     g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred, false);
 }
 
-juce::Font SensuLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (16.0f, true); }
+juce::Font SensuLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (kButtonText, true); }
 juce::Font SensuLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
-juce::Font SensuLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
+juce::Font SensuLookAndFeel::getPopupMenuFont() { return uiFont (kButtonText); }
 
 } // namespace sensu

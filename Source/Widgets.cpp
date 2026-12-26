@@ -156,14 +156,14 @@ void SteppedKnob::paint (juce::Graphics& g)
         const auto d = dotCentre (i);
         if (i == index)
         {
-            g.setColour (p.lampOn.withAlpha (0.35f));
-            g.fillEllipse (d.x - 5.5f, d.y - 5.5f, 11.0f, 11.0f);
-            g.setColour (p.lampOn);
-            g.fillEllipse (d.x - 3.0f, d.y - 3.0f, 6.0f, 6.0f);
+            g.setColour (p.detentOn.withAlpha (0.30f));
+            g.fillEllipse (d.x - 6.0f, d.y - 6.0f, 12.0f, 12.0f);
+            g.setColour (p.detentOn);
+            g.fillEllipse (d.x - 3.5f, d.y - 3.5f, 7.0f, 7.0f);
         }
         else
         {
-            g.setColour (p.inkDim.withAlpha (0.55f));
+            g.setColour (p.inkDim.withAlpha (0.75f));
             g.fillEllipse (d.x - 2.0f, d.y - 2.0f, 4.0f, 4.0f);
         }
     }
@@ -375,7 +375,7 @@ ValueWell::ValueWell (juce::AudioProcessorValueTreeState& state, const juce::Str
       attachment (*param, [this] (float) { refresh(); }, nullptr)
 {
     setJustificationType (juce::Justification::centred);
-    setFont (uiFont (16.0f, true));
+    setFont (uiFont (kValueText, true));
     setMinimumHorizontalScale (1.0f);       // not squeezed sideways
     setBorderSize ({ 0, 4, 0, 4 });
     setEditable (false, true, false);
@@ -425,7 +425,7 @@ void ValueWell::paint (juce::Graphics& g)
     g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
     if (! isBeingEdited())
     {
-        g.setFont (uiFont (16.0f, true));
+        g.setFont (uiFont (kValueText, true));
         g.setColour (p.wellText);
         g.drawText (getText(), r.reduced (2.0f, 0.0f), juce::Justification::centred, false);
     }
@@ -447,7 +447,7 @@ void ReadingWell::paint (juce::Graphics& g)
     g.fillRoundedRectangle (r, 3.0f);
     g.setColour (p.wellLine);
     g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
-    g.setFont (uiFont (16.0f, true));
+    g.setFont (uiFont (kValueText, true));
     g.setColour (p.wellText);
     g.drawText (text, r.reduced (2.0f, 0.0f), juce::Justification::centred, false);
 }
@@ -712,7 +712,7 @@ void FanDisplay::paint (juce::Graphics& g)
             list.ensureStorageAllocated (to - from);
             for (int i = from; i < to; ++i)
                 list.addWithoutMerging ({ c.x + dots[(size_t) i].x - 0.8f, c.y + dots[(size_t) i].y - 0.8f, 1.6f, 1.6f });
-            g.setColour (p.dots.withMultipliedAlpha (fade * (0.85f - 0.18f * (float) k)));
+            g.setColour (p.dots.withMultipliedAlpha (fade * (0.95f - 0.15f * (float) k)));
             g.fillRectList (list);
         }
     }
@@ -728,13 +728,13 @@ void FanDisplay::paint (juce::Graphics& g)
             g.setColour (p.glassText.withMultipliedAlpha (fade));
             g.fillPath (mark);
             const auto a0 = polar (c, geo::kFanInner, a), a1 = polar (c, geo::kFanR, a);
-            const float dash[2] = { 4.0f, 4.0f };
-            g.drawDashedLine ({ a0, a1 }, dash, 2, 1.0f);
+            const float dash[2] = { 5.0f, 4.0f };
+            g.drawDashedLine ({ a0, a1 }, dash, 2, 2.0f);
         }
 
     if (known)
     {
-        g.setFont (uiFont (15.0f, true));
+        g.setFont (uiFont (kGlassText, true));
         g.setColour (p.glassText.withMultipliedAlpha (fade));
         if (! bypassed)
             g.drawText (widthText (false), fanTextBox (false) + off, juce::Justification::centredLeft, false);
@@ -785,10 +785,10 @@ void CorrelationBar::paint (juce::Graphics& g)
     const juce::Rectangle<float> mark (x - 3.5f, bar.getCentreY() - 8.0f, 7.0f, 16.0f);
     g.setColour (juce::Colours::black.withAlpha (0.25f * fade));
     g.fillRoundedRectangle (mark.translated (0.0f, 1.0f), 2.5f);
-    g.setColour ((shown < 0.0f ? p.lampRedOn : p.lampOn).withMultipliedAlpha (fade));
+    g.setColour (p.barMark.withMultipliedAlpha (fade));
     g.fillRoundedRectangle (mark, 2.5f);
-    g.setColour (p.bezel.withMultipliedAlpha (0.7f * fade));
-    g.drawRoundedRectangle (mark, 2.5f, 0.9f);
+    g.setColour (p.bar0.withMultipliedAlpha (fade));
+    g.drawRoundedRectangle (mark, 2.5f, 1.2f);
 }
 
 //==============================================================================

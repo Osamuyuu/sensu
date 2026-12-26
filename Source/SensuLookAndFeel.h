@@ -26,8 +26,18 @@ juce::Font uiFont (float height, bool bold = false);
 /** Width of a text in a font (not squeezed: what drawText needs to draw it whole). */
 float textWidth (const juce::Font&, const juce::String&);
 
-/** Smallest text anywhere in the editor (logical pixels). */
-constexpr float kMinFontHeight = 15.0f;
+// Text sizes in logical pixels, as juce::Font takes them (ascent + descent: 4/3 of the size of the letters' square).
+constexpr float kScaleText = 17.5f;                       // the numbers by the knobs and the bar
+constexpr float kNameText = 19.0f, kBigNameText = 22.0f;  // the controls' names
+constexpr float kValueText = 19.0f;                       // the wells
+constexpr float kButtonText = 18.0f;
+constexpr float kGlassText = 18.0f;                       // in the fan's window
+constexpr float kHintText = 20.0f;
+/** Smallest text anywhere in the editor. */
+constexpr float kMinFontHeight = 17.0f;
+
+/** A button that cannot be pressed now, a control without effect: how much of its colour is left (the text stays readable). */
+constexpr float kOffAlpha = 0.62f;
 
 inline juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 

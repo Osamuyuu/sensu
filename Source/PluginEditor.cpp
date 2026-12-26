@@ -71,7 +71,7 @@ MainView::MainView (SensuAudioProcessor& p) : proc (p)
 
     for (auto* l : { &hintLabel, &versionLabel })
     {
-        l->setFont (uiFont (16.0f));
+        l->setFont (uiFont (l == &hintLabel ? kHintText : kScaleText));
         l->setMinimumHorizontalScale (1.0f);
         l->setInterceptsMouseClicks (false, false);
         l->setBorderSize ({ 0, 0, 0, 0 });
@@ -162,8 +162,8 @@ void MainView::layout()
     matchButton.setBounds (box ({ geo::kMatchX - 0.5f * geo::kMatchW, geo::kMatchY, geo::kMatchW, geo::kButtonH }));
 
     // buttons, right to left: gear | Redo | Undo | Copy to B / A | B | A, each as wide as its text needs
-    const auto f = uiFont (16.0f, true);
-    auto widthFor = [&] (const juce::String& t) { return std::ceil (textWidth (f, t)) + 28.0f; };
+    const auto f = uiFont (kButtonText, true);
+    auto widthFor = [&] (const juce::String& t) { return std::ceil (textWidth (f, t)) + 24.0f; };
     float x = geo::kButtonsRight - geo::kButtonH;
     const float y = geo::kButtonsY, h = geo::kButtonH;
     gearButton.setBounds (box ({ x, y, h, h }));
@@ -199,7 +199,7 @@ void MainView::applyTheme()
     for (auto* w : wells)
         w->applyThemeColours();
     hintLabel.setColour (juce::Label::textColourId, p.barText);
-    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.75f));
+    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.85f));
     plate = {};         // drawn again in the new colours
     repaint();
 }
@@ -372,7 +372,7 @@ void MainView::tick (double now)
     lowMono->tick (dt);
 
     for (auto* c : getChildren())
-        if (const float a = isIdle (c) ? 0.45f : 1.0f; c->getAlpha() != a)
+        if (const float a = isIdle (c) ? kOffAlpha : 1.0f; c->getAlpha() != a)
             c->setAlpha (a);
     for (auto* w : wells)
         w->refreshIfStale();

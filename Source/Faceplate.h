@@ -22,7 +22,7 @@ namespace geo
     constexpr float kTitleY = 78.0f, kTitleH = 28.0f;
 
     // knob units: distances from the knob's centre
-    constexpr float kLabelH = 18.0f, kWellH = 26.0f, kCaptionH = 20.0f;
+    constexpr float kLabelH = 19.0f, kWellH = 26.0f, kCaptionH = 22.0f;
     constexpr float kBigWellW = 100.0f, kBigWellDy = 72.0f, kBigCaptionDy = 101.0f;
     constexpr float kSmallWellW = 90.0f, kSmallWellDy = 53.0f, kSmallCaptionDy = 82.0f;
     constexpr float kDotR = 38.0f;                            // the detent dots of LOW MONO
@@ -43,7 +43,7 @@ namespace geo
     constexpr float kLeverHalfW = 12.0f, kLeverHalfH = 26.0f;
 
     // buttons and the hint bar
-    constexpr float kButtonsRight = 1126.0f, kButtonsY = 22.0f, kVersionW = 180.0f;
+    constexpr float kButtonsRight = 1126.0f, kButtonsY = 22.0f, kVersionW = 110.0f;
 }
 
 constexpr float kPiF = 3.14159265358979f;

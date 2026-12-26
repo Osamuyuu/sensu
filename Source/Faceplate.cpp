@@ -42,8 +42,8 @@ namespace
         return s;
     }
 
-    juce::Font scaleFont() { return uiFont (15.0f, true); }
-    juce::Font captionFont (bool big) { return uiFont (big ? 19.0f : 16.0f, true).withExtraKerningFactor (big ? 0.10f : 0.05f); }
+    juce::Font scaleFont() { return uiFont (kScaleText, true); }
+    juce::Font captionFont (bool big) { return uiFont (big ? kBigNameText : kNameText, true).withExtraKerningFactor (big ? 0.10f : 0.05f); }
 
     Rect labelBox (Pt c, float angle, const juce::String& text, float clear)
     {
@@ -482,7 +482,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         const auto title = uiFont (30.0f, true).withExtraKerningFactor (0.12f);
         const float tw = textWidth (title, "SENSU");
         engrave (g, p, "SENSU", { 140.0f, 14.0f, tw + 8.0f, 52.0f }, title, J::centredLeft, p.ink, "title");
-        const auto sub = uiFont (15.0f).withExtraKerningFactor (0.2f);
+        const auto sub = uiFont (17.0f).withExtraKerningFactor (0.18f);
         const juce::String subText ("STEREO WIDTH, CENTER ATTACK");
         engrave (g, p, subText, { 140.0f + tw + 22.0f, 20.0f, textWidth (sub, subText) + 8.0f, 46.0f }, sub, J::centredLeft, p.inkDim, "title");
     }
@@ -545,7 +545,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
             arc.addCentredArc (c.x, c.y, r * geo::kFanR, r * geo::kFanR, 0.0f, rad (-90.0f), rad (90.0f), true);
             g.strokePath (arc, juce::PathStrokeType (r == 1.0f ? 1.2f : 0.8f));
         }
-        const auto f = uiFont (15.0f, true);
+        const auto f = uiFont (kGlassText, true);
         struct D { float deg; const char* name; };
         for (const auto& d : { D { -45.0f, "L" }, D { 0.0f, "C" }, D { 45.0f, "R" } })
         {
@@ -553,7 +553,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
             const auto a0 = polar (c, 0.12f * geo::kFanR, a), a1 = polar (c, geo::kFanR + 4.0f, a);
             g.setColour (p.glassLine);
             g.drawLine (a0.x, a0.y, a1.x, a1.y, 1.0f);
-            const Rect box = Rect (16.0f, 18.0f).withCentre (polar (c, geo::kFanR + 15.0f, a));
+            const Rect box = Rect (18.0f, 20.0f).withCentre (polar (c, geo::kFanR + 16.0f, a));
             recordText (d.name, box, f, J::centred, "fan");
             g.setFont (f);
             g.setColour (p.glassText);
@@ -569,13 +569,13 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         const auto f = scaleFont();
         g.setColour (shine);
         g.fillRoundedRectangle (r.translated (0.0f, 1.0f), 4.0f);
-        g.setColour (p.bezel);
+        g.setColour (p.bar0);
         g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (p.meterRed.withAlpha (0.55f));
+        g.setColour (p.barRed);
         g.fillRoundedRectangle (r.reduced (1.5f).withRight (r.getCentreX()), 2.5f);
         solid (r, false, "correlation");
-        engrave (g, p, "-1", { r.getX() - 34.0f, r.getCentreY() - 9.0f, 28.0f, 18.0f }, f, J::centredRight, p.ink, "scale");
-        engrave (g, p, "+1", { r.getRight() + 6.0f, r.getCentreY() - 9.0f, 28.0f, 18.0f }, f, J::centredLeft, p.ink, "scale");
+        engrave (g, p, "-1", { r.getX() - 34.0f, r.getCentreY() - 10.0f, 28.0f, 20.0f }, f, J::centredRight, p.ink, "scale");
+        engrave (g, p, "+1", { r.getRight() + 6.0f, r.getCentreY() - 10.0f, 28.0f, 20.0f }, f, J::centredLeft, p.ink, "scale");
     }
 
     // ---- LISTEN, LOUDNESS, OVER, IN
@@ -584,7 +584,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         engrave (g, p, "LISTEN", captionBox ({ geo::kListenX, geo::kSmallY }, false), f, J::centred, p.ink, "caption");
         engrave (g, p, "LOUDNESS", captionBox ({ geo::kMatchX, geo::kSmallY }, false), f, J::centred, p.ink, "caption");
         solid (loudnessBox(), false, "well");
-        engrave (g, p, "OVER", { geo::kOverX + 13.0f, geo::kOverY - 9.0f, 48.0f, 18.0f }, scaleFont(), J::centredLeft, p.ink, "lamp");
+        engrave (g, p, "OVER", { geo::kOverX + 13.0f, geo::kOverY - 10.0f, 52.0f, 20.0f }, scaleFont(), J::centredLeft, p.ink, "lamp");
         solid (circle ({ geo::kOverX, geo::kOverY }, geo::kLampR + 2.0f), true, "lamp");
         const auto c = inLeverCentre();
         engrave (g, p, "IN", { c.x - 26.0f, geo::kSmallY + geo::kSmallCaptionDy, 52.0f, geo::kCaptionH }, f, J::centred, p.ink, "caption");

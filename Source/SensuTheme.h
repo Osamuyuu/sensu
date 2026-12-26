@@ -19,7 +19,9 @@ struct Palette
     juce::Colour rimHi, rimLo;                               // the metal rim of the caps
     juce::Colour capHi, cap, capLo, capEdge, pointer, pointerEdge;   // lacquered knob caps
     float gloss = 0.3f;
-    juce::Colour lampOff, lampOn, lampRedOn, meterRed, bezel;
+    juce::Colour lampOff, lampOn, lampRedOn, bezel;
+    juce::Colour bar0, barRed, barMark;                      // the correlation: the bar, its part under 0, the marker
+    juce::Colour detentOn;                                   // the lit dot of LOW MONO
     juce::Colour ringOff, ringOn;                            // the ring around ATTACK
     juce::Colour glassHi, glassLo, glassLine, glassText;     // the window
     juce::Colour leafIn, leafOut, leafFold, leafRim, leafMark, leafMarkEye, stick, guard;   // the fan
@@ -27,7 +29,7 @@ struct Palette
     juce::Colour wellBg, wellText, wellLine;                 // value wells, buttons
     juce::Colour screwHi, screwLo, screwSlot;
     juce::Colour bar, barText;                               // hint bar
-    juce::Colour buttonOn, buttonOnText;
+    juce::Colour buttonOn, buttonOnText, buttonOnLine;
     juce::Colour popupBg, popupText, popupHeader, popupHighlight, popupHighlightText, editorBg, accent;
 };
 

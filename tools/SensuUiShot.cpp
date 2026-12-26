@@ -850,7 +850,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         }
         check1 (label + " every text has its room (" + String ((int) texts.size()) + " texts, tightest '" + worstText + "' "
                     + String (worstFit, 1) + " px to spare)", worstFit >= 0.0f);
-        check1 (label + " smallest text " + String (minFont, 1) + " px >= 15", minFont >= kMinFontHeight - 1.0e-3f);
+        check1 (label + " smallest text " + String (minFont, 1) + " px >= " + String (kMinFontHeight, 0), minFont >= kMinFontHeight - 1.0e-3f);
         int overlaps = 0;
         for (size_t i = 0; i < texts.size(); ++i)
             for (size_t j = i + 1; j < texts.size(); ++j)
@@ -898,7 +898,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         String worstWellText;
         auto fits = [&] (const String& t, float room)
         {
-            const float spare = room - 8.0f - textWidth (uiFont (16.0f, true), t);
+            const float spare = room - 8.0f - textWidth (uiFont (kValueText, true), t);
             if (spare < worstWell)
             {
                 worstWell = spare;
@@ -913,14 +913,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (auto t : { "+12.0 dB", "-12.0 dB", "-" })
             fits (t, (float) view->loudness.getWidth());
         check1 (label + " every value fits its well (tightest '" + worstWellText + "' " + String (worstWell, 1) + " px to spare)", worstWell >= 0.0f);
-        check1 (label + " the widths under the fan fit", textWidth (uiFont (15.0f, true), String::fromUTF8 (u8"OUT 180\u00B0")) <= fanTextBox (true).getWidth()
-                                                             && textWidth (uiFont (15.0f, true), String::fromUTF8 (u8"IN 180\u00B0")) <= fanTextBox (false).getWidth());
+        check1 (label + " the widths under the fan fit", textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"OUT 180\u00B0")) <= fanTextBox (true).getWidth()
+                                                             && textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"IN 180\u00B0")) <= fanTextBox (false).getWidth());
         for (auto* b : { &view->undoButton, &view->redoButton, &view->copyButton, &view->monoButton, &view->sideButton, &view->matchButton })
             for (const auto& t : { b->getButtonText(), String ("Copy to A") })
             {
                 if (b != &view->copyButton && t == "Copy to A")
                     continue;
-                const float need = textWidth (uiFont (16.0f, true), t);
+                const float need = textWidth (uiFont (kButtonText, true), t);
                 check1 (label + " '" + t + "' fits its button (" + String (need, 1) + " of " + String (b->getWidth()) + " px)", need <= (float) b->getWidth() - 8.0f);
             }
     };
@@ -974,7 +974,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             String longestText;
             for (const auto& t : hints)
             {
-                const float w = textWidth (uiFont (16.0f), t);
+                const float w = textWidth (uiFont (kHintText), t);
                 if (w > longest) { longest = w; longestText = t; }
             }
             check1 (String ("U2 hints (") + (mac ? "Mac" : "Windows") + " keys, " + String (hints.size()) + "): longest " + String (longest, 0) + " of "
@@ -1235,7 +1235,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         int wrong = 0;
         for (auto* c : std::initializer_list<Component*> { vm.knobs[kWidthKnob], vm.knobs[kSpaceKnob], vm.knobs[kShuffleKnob], vm.wells[kWidthKnob], vm.lowMono.get(),
                                                            &vm.lowMonoWell(), &vm.monoButton, &vm.sideButton })
-            if (c->getAlpha() > 0.5f || ! vm.hintFor (c).startsWith (ko (u8"모노 트랙에는")))
+            if (c->getAlpha() > kOffAlpha + 0.01f || ! vm.hintFor (c).startsWith (ko (u8"모노 트랙에는")))
                 ++wrong;
         for (auto* c : std::initializer_list<Component*> { vm.knobs[kAttackKnob], vm.knobs[kLengthKnob], vm.knobs[kFocusKnob], vm.knobs[kDriveKnob], vm.knobs[kOutputKnob],
                                                            &vm.matchButton, vm.inLever.get() })
