@@ -72,6 +72,7 @@ public:
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    void save (const juce::String& key, const juce::var& value);
     void noteFile();
     float scale = 1.0f;
     juce::int64 fileTime = 0, fileSize = -1;

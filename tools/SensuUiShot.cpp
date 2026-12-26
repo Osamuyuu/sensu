@@ -2024,13 +2024,55 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             testSettings.copyFileTo (locked);
             locked.setReadOnly (true);
             ThemeManager::setSettingsFileForTesting (locked);
-            view->simpleButton.onClick();
+            double quickest = 1.0e9;
+            for (int k = 0; k < 3; ++k)
+            {
+                view->fullButton.onClick();
+                const double from = Time::getMillisecondCounterHiRes();
+                view->simpleButton.onClick();
+                quickest = jmin (quickest, Time::getMillisecondCounterHiRes() - from);
+            }
+            check1 ("U23 a settings file that cannot be written: a click does not wait for it (" + String (quickest, 1) + " ms)", quickest < 200.0);
             const bool changed = shows (ViewId::Simple);
             for (int k = 0; k < 130; ++k)
                 tickView (16.7);
             check1 ("U23 a settings file that cannot be written: the view changes all the same, and stays", changed && shows (ViewId::Simple));
             locked.setReadOnly (false);
             ThemeManager::setSettingsFileForTesting (testSettings);
+        }
+        // the file is damaged, half written or gone while a window is open: the window stays as it is
+        {
+            theme.setTheme (ThemeId::Dark);
+            theme.setScale (1.25f);
+            theme.setView (ViewId::Full);
+            const File shared = testRoot.getChildFile ("Shared.settings");
+            testSettings.copyFileTo (shared);
+            ThemeManager::setSettingsFileForTesting (shared);
+            const auto good = shared.loadFileAsString();
+            auto unchanged = [&] { return currentTheme() == ThemeId::Dark && theme.getScale() == 1.25f && shows (ViewId::Full); };
+            auto wait = [&] { for (int k = 0; k < 61; ++k) tickView (16.7); };
+            shared.setLastModificationTime (Time::getCurrentTime() + RelativeTime::seconds (30.0));
+            wait();
+            bool stayed = unchanged();
+            shared.replaceWithText (good.substring (0, good.length() / 2));
+            wait();
+            stayed = stayed && unchanged();
+            shared.replaceWithText ({});
+            wait();
+            stayed = stayed && unchanged();
+            shared.moveFileTo (testRoot.getChildFile ("Shared.gone"));
+            wait();
+            check1 ("U23 the settings file is half written, empty or gone while a window is open: it stays Dark, 125 % and Full", stayed && unchanged());
+            shared.replaceWithText (good.replace ("val=\"Full\"", "val=\"Simple\""));
+            wait();
+            check1 ("U23 ... whole again, with Simple in it: followed", currentTheme() == ThemeId::Dark && theme.getScale() == 1.25f && shows (ViewId::Simple));
+            shared.replaceWithText ("damaged");
+            view->fullButton.onClick();
+            check1 ("U23 a choice while the file is damaged saves the others with it, as the window shows them",
+                    ThemeManager::loadSaved() == ThemeId::Dark && ThemeManager::loadSavedScale() == 1.25f && ThemeManager::loadSavedView() == ViewId::Full);
+            ThemeManager::setSettingsFileForTesting (testSettings);
+            theme.setTheme (ThemeId::Sakura);
+            theme.setScale (1.0f);
         }
         theme.setView (ViewId::Full);
         for (auto* p : proc->getParameters())
@@ -2365,7 +2407,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     const auto& off = simple ? view->fullButton : view->simpleButton;
                     shapes.push_back ({ "the lit half of the switch, its edge", pic.between ({ (float) on.getBounds().getCentreX(), (float) on.getY() + 1.0f }, { (float) off.getBounds().getCentreX(), (float) off.getY() + 5.0f }) });
                 }
-                for (auto lamp : { std::pair<const char*, Colour> { "IN's lamp, on against off", pal().lampOn }, { "OVER's lamp, on against off", pal().lampRedOn } })
+                for (const auto& lamp : std::initializer_list<std::pair<const char*, Colour>> { { "IN's lamp, on against off", pal().lampOn }, { "OVER's lamp, on against off", pal().lampRedOn } })
                 {
                     Colour seen[2];
                     for (int on = 0; on < 2; ++on)

@@ -263,6 +263,10 @@ void ThemeManager::syncWithFile()
     const auto size = file.existsAsFile() ? file.getSize() : -1;
     if (t == fileTime && size == fileSize)
         return;
+    // gone, locked by another program, half written, damaged: it says nothing just now. The windows stay as they are, and
+    // the next look tries again
+    if (size < 0 || ! juce::PropertiesFile (file, settingsOptions()).isValidFile())
+        return;
     fileTime = t;
     fileSize = size;
     const auto saved = loadSaved();
@@ -277,39 +281,42 @@ void ThemeManager::syncWithFile()
     }
 }
 
-void ThemeManager::setScale (float s)
+void ThemeManager::save (const juce::String& key, const juce::var& value)
 {
-    scale = juce::jlimit (0.75f, 2.0f, s);
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile() || file.hasWriteAccess())       // (JUCE tries for half a second to replace a write-protected file)
     {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("scale", (double) scale);
+        juce::PropertiesFile props (file, settingsOptions());
+        if (! file.existsAsFile() || ! props.isValidFile())   // nothing to be read in it: all three choices, as the windows show them
+        {
+            props.setValue ("theme", themeName (currentTheme()));
+            props.setValue ("scale", (double) scale);
+            props.setValue ("view", viewName (currentView()));
+        }
+        props.setValue (key, value);
         props.saveIfNeeded();
     }
     noteFile();
+}
+
+void ThemeManager::setScale (float s)
+{
+    scale = juce::jlimit (0.75f, 2.0f, s);
+    save ("scale", (double) scale);
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setView (ViewId id)
 {
     gView = (int) id;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("view", viewName (id));
-        props.saveIfNeeded();
-    }
-    noteFile();
+    save ("view", viewName (id));
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setTheme (ThemeId id)
 {
     gTheme = (int) id;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("theme", themeName (id));
-        props.saveIfNeeded();
-    }
-    noteFile();
+    save ("theme", themeName (id));
     sendSynchronousChangeMessage();
 }
 
