@@ -341,13 +341,16 @@ k_mono_listen = {q: render(f"mono_listen{q}", mid(music(FS))[:, None], FS, par(*
 k_mono_as_stereo = render("mono_as_stereo", ms_to_lr(mid(music(FS)), 0 * mid(music(FS))), FS, par(**EVERYTHING))
 STATE = os.path.join(WORK, "state.bin")
 k_state = render("state", music(FS, 0.5), FS, par(**dict(EVERYTHING, listen=2, bypass=1)), ["--state", "--save-state", STATE])
-TEXTS = {"Width": {"3": "+3.0 dB", "-4,5 dB": "-4.5 dB", "\u22122": "-2.0 dB", "99": "+9.0 dB", "0": "0.0 dB"},
-         "Shuffle": {"800": "800 Hz", "1.2k": "1200 Hz", "0.5 kHz": "500 Hz", "20": "150 Hz"},
-         "Low Mono": {"off": "Off", "105 Hz": "100 Hz", "150": "160 Hz", "900": "300 Hz", "0": "Off"},
+# (a text without a number leaves the control where it is: 4 dB, 300 Hz and 120 Hz here)
+TEXTS = {"Width": {"3": "+3.0 dB", "-4,5 dB": "-4.5 dB", "\u22122": "-2.0 dB", "99": "+9.0 dB", "0": "0.0 dB", "\uff0d\uff13": "-3.0 dB", "\uff13": "+3.0 dB",
+                   "1/3": "+1.0 dB", "dB": "+4.0 dB"},
+         "Shuffle": {"800": "800 Hz", "1.2k": "1200 Hz", "0.5 kHz": "500 Hz", "20": "150 Hz", "1.2": "1200 Hz", "1,200": "1200 Hz", "1,200 Hz": "1200 Hz",
+                     "1 200": "1200 Hz", "1,2 kHz": "1200 Hz", "abc": "300 Hz"},
+         "Low Mono": {"off": "Off", "105 Hz": "100 Hz", "150": "160 Hz", "900": "300 Hz", "0": "Off", "abc": "120 Hz"},
          "Attack": {"6": "+6.0 dB", "-20": "-12.0 dB"}, "Length": {"45": "45 ms", "0.05 s": "50 ms", "12.5 ms": "12.5 ms"},
          "Focus": {"low 30": "Low 30", "-30": "Low 30", "high 40": "High 40", "40": "High 40", "0": "0"}, "Drive": {"35": "35 %", "200": "100 %"},
          "Output": {"-1.5": "-1.5 dB"}, "Listen": {"Mono": "Mono", "Side": "Side"}}
-k_text = render("text", music(FS, 0.2), FS, par(), ["--choices", *[v for n, d in TEXTS.items() for t in d for v in ("--text", f"{n}={t}")]])
+k_text = render("text", music(FS, 0.2), FS, par(width=4, shuffle=300, lowMono=3), ["--choices", *[v for n, d in TEXTS.items() for t in d for v in ("--text", f"{n}={t}")]])
 bad = music(FS, 4.0).astype(np.float32)
 bad[20000:20003, 0] = np.nan
 bad[30000, 1] = np.inf

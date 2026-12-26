@@ -2203,5 +2203,48 @@ static int processorTests()
         }
     }
 
+    // ================================================================ U23 typed numbers
+    {
+        struct Typed { String id; const char* text; float want; };
+        const Typed typed[] = {
+            { pid::shuffle, "600", 600.0f }, { pid::shuffle, "600 Hz", 600.0f }, { pid::shuffle, "1.2", 1200.0f }, { pid::shuffle, "1.2k", 1200.0f },
+            { pid::shuffle, "1.2 kHz", 1200.0f }, { pid::shuffle, "1,2 kHz", 1200.0f }, { pid::shuffle, "0.6", 600.0f }, { pid::shuffle, "0,6", 600.0f }, { pid::shuffle, "1", 1000.0f }, { pid::shuffle, "1200", 1200.0f },
+            { pid::shuffle, "1,200", 1200.0f }, { pid::shuffle, "1,200 Hz", 1200.0f }, { pid::shuffle, "1,000", 1000.0f }, { pid::shuffle, "1 200", 1200.0f }, { pid::shuffle, "1 200 Hz", 1200.0f },
+            { pid::shuffle, "1,200.5", 1200.5f }, { pid::shuffle, "0,600", 600.0f }, { pid::shuffle, "0,600 kHz", 600.0f }, { pid::shuffle, "1,200 kHz", 1200.0f }, { pid::shuffle, "1,20", 1200.0f },
+            { pid::shuffle, u8"\uFF11\uFF12\uFF10\uFF10", 1200.0f }, { pid::shuffle, u8"\uFF11\uFF0C\uFF12\uFF10\uFF10", 1200.0f }, { pid::shuffle, u8"\uFF11\uFF0E\uFF12\uFF4B", 1200.0f },
+            { pid::width, "3", 3.0f }, { pid::width, "+3.5 dB", 3.5f }, { pid::width, "-3", -3.0f }, { pid::width, "- 3", -3.0f }, { pid::width, "-3,5", -3.5f }, { pid::width, "3,5 dB", 3.5f }, { pid::width, ".5", 0.5f }, { pid::width, "-.5", -0.5f },
+            { pid::width, u8"\u22123", -3.0f }, { pid::width, u8"\u20133", -3.0f }, { pid::width, u8"\u20143", -3.0f }, { pid::width, u8"\uFF0D3", -3.0f }, { pid::width, u8"\uFF0D\uFF13", -3.0f }, { pid::width, u8"\uFF13", 3.0f }, { pid::width, u8"\uFF0B\uFF13\uFF0E\uFF15", 3.5f },
+            { pid::width, "1/3", 1.0f }, { pid::width, "3 4", 3.0f }, { pid::width, "1,234", 1.234f }, { pid::output, "-1,500", -1.5f },
+            { pid::attack, "6 dB", 6.0f }, { pid::attack, u8"\u2212 6 dB", -6.0f }, { pid::length, "30 ms", 30.0f }, { pid::length, "12,5", 12.5f }, { pid::drive, "50%", 50.0f }, { pid::drive, u8"50\uFF05", 50.0f }, { pid::drive, u8"\uFF15\uFF10\uFF05", 50.0f },
+            { pid::lowMono, "100", 2.0f }, { pid::lowMono, "100 Hz", 2.0f }, { pid::lowMono, "90", 2.0f }, { pid::lowMono, "OFF", 0.0f }, { pid::lowMono, u8"\uFF11\uFF16\uFF10", 4.0f }, { pid::lowMono, "0", 0.0f }
+        };
+        int wrong = 0;
+        String which;
+        for (const auto& t : typed)
+        {
+            const auto text = String (CharPointer_UTF8 (t.text));
+            const auto got = plainValueForText (t.id, text);
+            if (! got.has_value() || std::abs (*got - t.want) > 1.0e-3f * jmax (1.0f, std::abs (t.want)))
+            {
+                ++wrong;
+                which << "  " << t.id << " '" << text << "' = " << (got.has_value() ? String (*got, 3) : String ("nothing")) << ", want " << String (t.want, 3) << ";";
+            }
+        }
+        check ("U23 typed numbers (" + String ((int) numElementsInArray (typed)) + ")", wrong == 0, String (wrong) + " read wrongly" + which);
+        // the host's own text fields: a text with no number in it leaves the control where it is
+        auto p = make (2);
+        move (*p, pid::width, 4.0f);
+        move (*p, pid::shuffle, 300.0f);
+        move (*p, pid::lowMono, 3.0f);
+        wrong = 0;
+        for (const auto& id : { pid::width, pid::shuffle, pid::lowMono })
+            for (const char* text : { "", "abc", "-", "dB", ".", "k" })
+            {
+                auto* q = p->apvts.getParameter (id);
+                wrong += std::abs (q->getValueForText (text) - q->getValue()) < 1.0e-6f ? 0 : 1;
+                wrong += plainValueForText (id, text).has_value() ? 1 : 0;
+            }
+        check ("U23 no number in the text: nothing changes, in the value boxes and in the host's fields", wrong == 0, String (wrong) + " of 36 changed");
+    }
     return fails;
 }
