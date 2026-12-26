@@ -8,6 +8,7 @@ namespace sensu
 namespace
 {
     std::atomic<int> gTheme { (int) ThemeId::Sakura };
+    std::atomic<int> gView { (int) ViewId::Simple };
 
     juce::File& settingsFileOverride()
     {
@@ -84,6 +85,8 @@ namespace
         p.buttonOn = c (0xfff7b4c8);
         p.buttonOnText = c (0xff5a1f38);
         p.buttonOnLine = c (0xffb32654);
+        p.alarm = c (0xffc22c4a);
+        p.alarmText = juce::Colours::white;
         p.popupBg = c (0xfffff7fa);
         p.popupText = c (0xff5a3947);
         p.popupHeader = c (0xff7f5767);
@@ -149,6 +152,8 @@ namespace
         p.buttonOn = c (0xff2f6f4a);
         p.buttonOnText = juce::Colours::white;
         p.buttonOnLine = c (0xff6cc495);
+        p.alarm = c (0xffb3322a);
+        p.alarmText = juce::Colours::white;
         p.popupBg = c (0xff151924);
         p.popupText = c (0xffc9ced8);
         p.popupHeader = c (0xff8b93a3);
@@ -180,6 +185,16 @@ ThemeId currentTheme() noexcept
 const Palette& pal() noexcept
 {
     return paletteFor (currentTheme());
+}
+
+const char* viewName (ViewId id) noexcept
+{
+    return id == ViewId::Full ? "Full" : "Simple";
+}
+
+ViewId currentView() noexcept
+{
+    return gView.load() == (int) ViewId::Full ? ViewId::Full : ViewId::Simple;
 }
 
 //==============================================================================
@@ -217,9 +232,19 @@ float ThemeManager::loadSavedScale()
     return 1.0f;      // anything else (a damaged file) is 100 %
 }
 
+ViewId ThemeManager::loadSavedView()
+{
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile())
+        return ViewId::Simple;
+    juce::PropertiesFile props (file, settingsOptions());
+    return props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
+}
+
 ThemeManager::ThemeManager()
 {
     gTheme = (int) loadSaved();
+    gView = (int) loadSavedView();
     scale = loadSavedScale();
     noteFile();
 }
@@ -242,9 +267,11 @@ void ThemeManager::syncWithFile()
     fileSize = size;
     const auto saved = loadSaved();
     const auto savedScale = loadSavedScale();
-    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f)
+    const auto savedView = loadSavedView();
+    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f || savedView != currentView())
     {
         gTheme = (int) saved;
+        gView = (int) savedView;
         scale = savedScale;
         sendSynchronousChangeMessage();
     }
@@ -256,6 +283,18 @@ void ThemeManager::setScale (float s)
     {
         juce::PropertiesFile props (getSettingsFile(), settingsOptions());
         props.setValue ("scale", (double) scale);
+        props.saveIfNeeded();
+    }
+    noteFile();
+    sendSynchronousChangeMessage();
+}
+
+void ThemeManager::setView (ViewId id)
+{
+    gView = (int) id;
+    {
+        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+        props.setValue ("view", viewName (id));
         props.saveIfNeeded();
     }
     noteFile();

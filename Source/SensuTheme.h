@@ -6,6 +6,8 @@ namespace sensu
 {
 
 enum class ThemeId { Sakura = 0, Dark = 1 };
+/** What the window shows: only what is needed, large, with a few words about each control, or everything. */
+enum class ViewId { Simple = 0, Full = 1 };
 
 /** Every colour the editor draws with; one instance per theme. */
 struct Palette
@@ -30,6 +32,7 @@ struct Palette
     juce::Colour screwHi, screwLo, screwSlot;
     juce::Colour bar, barText;                               // hint bar
     juce::Colour buttonOn, buttonOnText, buttonOnLine;
+    juce::Colour alarm, alarmText;                           // LISTEN is on (Simple), OVER is lit
     juce::Colour popupBg, popupText, popupHeader, popupHighlight, popupHighlightText, editorBg, accent;
 };
 
@@ -40,11 +43,15 @@ const char* themeName (ThemeId) noexcept;
 ThemeId currentTheme() noexcept;
 const Palette& pal() noexcept;
 
+const char* viewName (ViewId) noexcept;
+/** The view of every Sensu window in this process (message thread). */
+ViewId currentView() noexcept;
+
 /** The UI scales offered in the settings menu. */
 constexpr float kScales[] = { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
 
-/** The saved theme and UI scale, shared by all open editors through juce::SharedResourcePointer.
-    Sakura at 100 % unless something else was picked. Saved in %APPDATA%\Sensu\Sensu.settings
+/** The saved theme, UI scale and view, shared by all open editors through juce::SharedResourcePointer.
+    Sakura at 100 %, the Simple view, unless something else was picked. Saved in %APPDATA%\Sensu\Sensu.settings
     (macOS: ~/Library/Application Support/Sensu/Sensu.settings). */
 class ThemeManager : public juce::ChangeBroadcaster
 {
@@ -54,11 +61,13 @@ public:
     void setTheme (ThemeId);
     void setScale (float);                 // 0.75 .. 2
     float getScale() const noexcept { return scale; }
-    /** Picks up a theme or scale saved by another copy of the plug-in (cheap: looks at the file's time and size). */
+    void setView (ViewId);
+    /** Picks up a theme, scale or view saved by another copy of the plug-in (cheap: looks at the file's time and size). */
     void syncWithFile();
 
     static ThemeId loadSaved();
     static float loadSavedScale();
+    static ViewId loadSavedView();
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 

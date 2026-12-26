@@ -30,11 +30,11 @@ float textWidth (const juce::Font&, const juce::String&);
 constexpr float kScaleText = 17.5f;                       // the numbers by the knobs and the bar
 constexpr float kNameText = 19.0f, kBigNameText = 22.0f;  // the controls' names
 constexpr float kValueText = 19.0f;                       // the wells
-constexpr float kButtonText = 18.0f;
+constexpr float kButtonText = 19.0f;
 constexpr float kGlassText = 18.0f;                       // in the fan's window
 constexpr float kHintText = 20.0f;
 /** Smallest text anywhere in the editor. */
-constexpr float kMinFontHeight = 17.0f;
+constexpr float kMinFontHeight = 17.5f;
 
 /** A button that cannot be pressed now, a control without effect: how much of its colour is left (the text stays readable). */
 constexpr float kOffAlpha = 0.62f;

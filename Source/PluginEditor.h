@@ -9,7 +9,8 @@ namespace sensu
 {
 
 /** Everything inside the plug-in window, at its design size of 1200 x 600 (the editor scales this as a whole for
-    the UI scale setting). The fixed parts of the panel are drawn once into an image; only what moves (caps, dots, the
+    the UI scale setting), in one of two views (the switch in the header; panelLayout says where things are): Simple has
+    what one needs, large, with a few words about each control, Full has everything. The fixed parts of the panel are drawn once into an image; only what moves (caps, dots, the
     fan, the ring, lamps, value wells, buttons, the hint bar) is a component. */
 class MainView : public juce::Component,
                  private juce::Timer,
@@ -26,6 +27,9 @@ public:
     void settingsMenuChosen (int);
     juce::String hintFor (juce::Component*) const;
     static juce::String defaultHint();
+    /** What was changed in Full, cannot be seen in Simple, and has an effect now: "SPACE +3.0 dB", ... */
+    juce::StringArray hiddenSettings (bool withValues = true) const;
+    ViewId getShownView() const noexcept { return shownView; }
     /** The UI test drives the displays with its own clock instead of the 60 Hz timer. */
     void useManualClockForTesting() { stopTimer(); }
     void tick (double nowMs);
@@ -37,12 +41,15 @@ public:
     juce::OwnedArray<ValueWell> wells;            // the knobs' (KnobId order), then LOW MONO's
     std::unique_ptr<Lever> inLever;
     Lamp overLamp { geo::kLampR };
+    LitWord overWord { "OVER" };
     AttackRing attackRing;
     FanDisplay fan;
     CorrelationBar correlation;
     ReadingWell loudness;
     juce::TextButton monoButton { "MONO" }, sideButton { "SIDE" }, matchButton { "MATCH" };
     juce::TextButton aButton { "A" }, bButton { "B" }, copyButton { "Copy to B" }, undoButton { "Undo" }, redoButton { "Redo" };
+    juce::TextButton simpleButton { "Simple" }, fullButton { "Full" };
+    ListenMark listenMark;
     GearButton gearButton;
     juce::Label hintLabel, versionLabel;
     std::function<void (float)> onScaleChanged;
@@ -55,6 +62,7 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void applyTheme();
+    void applyView();
     void layout();
     void setListen (int);
     void match();
@@ -66,6 +74,7 @@ private:
     juce::Image plate;                            // the fixed parts of the panel, at the resolution it is shown in
     float plateScale = 0.0f;
     ThemeId plateTheme = ThemeId::Sakura;
+    ViewId plateView = ViewId::Simple, shownView = ViewId::Simple;
 
     ScopeReading reading;
     juce::uint32 lastBlocks = 0;

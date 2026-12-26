@@ -42,14 +42,149 @@ namespace
         return s;
     }
 
-    juce::Font scaleFont() { return uiFont (kScaleText, true); }
-    juce::Font captionFont (bool big) { return uiFont (big ? kBigNameText : kNameText, true).withExtraKerningFactor (big ? 0.10f : 0.05f); }
+    juce::Font scaleFont (float height = kScaleText) { return uiFont (height, true); }
+    juce::Font nameFont (float height, float spacing = 0.05f) { return uiFont (height, true).withExtraKerningFactor (spacing); }
 
-    Rect labelBox (Pt c, float angle, const juce::String& text, float clear)
+    Rect labelBox (Pt c, float angle, const juce::String& text, float clear, float height = kScaleText)
     {
-        const float w = textWidth (scaleFont(), text) + 4.0f;
-        return Rect (w, geo::kLabelH).withCentre (polar (c, labelRadius (angle, 0.5f * w, 0.5f * geo::kLabelH, clear), angle));
+        const float w = textWidth (scaleFont (height), text) + 4.0f, h = height + geo::kLabelH - kScaleText;
+        return Rect (w, h).withCentre (polar (c, labelRadius (angle, 0.5f * w, 0.5f * h, clear), angle));
     }
+
+    // the lettering of the header
+    juce::Font titleFont() { return uiFont (30.0f, true).withExtraKerningFactor (0.12f); }
+    juce::Font subtitleFont() { return uiFont (19.0f).withExtraKerningFactor (0.12f); }
+    const char* const kTitle = "SENSU";
+    const char* const kSubtitle = "STEREO WIDTH, CENTER ATTACK";
+
+    // what the controls of the Simple view do, in a few words
+    juce::String knobWords (int knob)
+    {
+        return knob == kWidthKnob ? ko (u8"좌우 넓이") : knob == kAttackKnob ? ko (u8"가운데 타격감") : knob == kOutputKnob ? ko (u8"나가는 크기") : juce::String();
+    }
+    constexpr float kWordsText = 20.0f, kBigWordsText = 21.0f;
+
+    Rect across (float centreX, float top, float width, float height) { return { centreX - 0.5f * width, top, width, height }; }
+
+    PanelLayout makeFull()
+    {
+        PanelLayout at;
+        at.view = ViewId::Full;
+        for (int k = 0; k <= kNumKnobs; ++k)
+        {
+            auto& q = at.knobs[k];
+            const bool big = k < kNumKnobs && knobSpec (k).big;
+            q.shown = true;
+            q.centre = k < kNumKnobs ? knobSpec (k).centre : lowMonoCentre();
+            q.nameText = big ? kBigNameText : kNameText;
+            q.nameSpacing = big ? 0.10f : 0.05f;
+            q.well = wellBox (q.centre, big);
+            q.name = captionBox (q.centre, big);
+        }
+        auto& f = at.fan;
+        f.window = { geo::kWinX, geo::kWinY, geo::kWinW, geo::kWinH };
+        f.face = f.window.reduced (geo::kFaceInset);
+        f.pivot = { geo::kFanX, geo::kFanY };
+        f.inner = geo::kFanInner;
+        f.radius = geo::kFanR;
+        f.row = { f.face.getX() + 10.0f, f.face.getBottom() - 23.0f, f.face.getWidth() - 20.0f, 20.0f };
+        const Rect bar (geo::kCorrX, geo::kCorrY, geo::kCorrW, geo::kCorrH);
+        at.correlation = bar;
+        at.barEnds[0] = { bar.getX() - 34.0f, bar.getCentreY() - 10.0f, 28.0f, 20.0f };
+        at.barEnds[1] = { bar.getRight() + 6.0f, bar.getCentreY() - 10.0f, 28.0f, 20.0f };
+        at.loudness = wellBox ({ geo::kMatchX, geo::kSmallY }, false);
+        at.loudnessName = captionBox ({ geo::kMatchX, geo::kSmallY }, false);
+        at.match = across (geo::kMatchX, geo::kMatchY, geo::kMatchW, geo::kButtonH);
+        at.mono = across (geo::kListenX, geo::kMonoY, geo::kListenW, geo::kButtonH);
+        at.side = across (geo::kListenX, geo::kSideY, geo::kListenW, geo::kButtonH);
+        at.listenName = captionBox ({ geo::kListenX, geo::kSmallY }, false);
+        at.over = { geo::kOverX, geo::kOverY };
+        at.overName = { geo::kOverX + 13.0f, geo::kOverY - 10.0f, 52.0f, 20.0f };
+        at.lever = { geo::kInX, geo::kLeverY };
+        at.inLamp = { geo::kInLampX, geo::kLeverY };
+        at.inName = across (geo::kInX, geo::kSmallY + geo::kSmallCaptionDy, 52.0f, geo::kCaptionH);
+        return at;
+    }
+
+    // Two large knobs, the fan between them; under them, on one line each, what goes with the output: things, names, words.
+    PanelLayout makeSimple()
+    {
+        PanelLayout at;
+        at.view = ViewId::Simple;
+        for (auto [k, x] : { std::pair<int, float> { kWidthKnob, 201.0f }, { kAttackKnob, 999.0f } })
+        {
+            auto& q = at.knobs[k];
+            q.shown = true;
+            q.centre = { x, 207.0f };
+            q.size = 1.4f;
+            q.scaleText = 21.0f;
+            q.valueText = 26.0f;
+            q.nameText = 28.0f;
+            q.nameSpacing = 0.10f;
+            q.well = across (x, 308.0f, 140.0f, 36.0f);
+            q.name = across (x, 347.0f, 220.0f, 32.0f);
+            q.words = across (x, 378.0f, 240.0f, 26.0f);
+        }
+
+        auto& f = at.fan;
+        f.window = { 362.0f, 78.0f, 476.0f, 294.0f };
+        f.face = f.window.reduced (6.0f);
+        f.pivot = { 600.0f, 337.0f };
+        f.inner = 1.2f * geo::kFanInner;
+        f.radius = 1.2f * geo::kFanR;
+        f.text = 20.0f;
+        f.row = { f.face.getX() + 13.0f, 344.0f, f.face.getWidth() - 26.0f, 22.0f };
+        at.correlation = { 440.0f, 385.0f, 320.0f, 12.0f };
+        at.correlationSize = 1.3f;
+        at.barEnds[0] = { 350.0f, 380.0f, 82.0f, 22.0f };
+        at.barEnds[1] = { 768.0f, 380.0f, 82.0f, 22.0f };
+
+        constexpr float kThings = 453.0f, kNames = 484.0f, kNamesH = 28.0f, kWords = 512.0f, kWordsH = 26.0f;      // the three lines
+        constexpr float kLoudnessX = 127.0f, kMatchX = 325.0f, kOutputX = 672.0f, kOverX = 872.0f, kInX = 1073.0f;
+        auto name = [&] (float x) { return across (x, kNames, 150.0f, kNamesH); };
+        auto words = [&] (float x) { return across (x, kWords, 172.0f, kWordsH); };
+        auto well = [&] (float x) { return across (x, kThings - 18.0f, 120.0f, 36.0f); };
+        at.valueText = 24.0f;
+        at.nameText = 24.0f;
+        at.loudness = well (kLoudnessX);
+        at.loudnessName = name (kLoudnessX);
+        at.loudnessWords = words (kLoudnessX);
+        at.match = across (kMatchX, 443.0f, 140.0f, 52.0f);
+        at.matchWords = words (kMatchX);
+        {
+            auto& q = at.knobs[kOutputKnob];
+            q.shown = true;
+            q.centre = { 530.0f, 489.0f };
+            q.size = 1.2f;
+            q.scaleText = 19.0f;
+            q.valueText = at.valueText;
+            q.nameText = at.nameText;
+            q.well = well (kOutputX);
+            q.name = name (kOutputX);
+            q.words = words (kOutputX);
+        }
+        at.over = { kOverX, kThings };
+        at.overLampR = 10.0f;
+        at.overName = name (kOverX);
+        at.overWords = words (kOverX);
+        at.lever = { kInX - 22.0f, kThings };
+        at.leverSize = 1.35f;
+        at.inLamp = { kInX + 22.0f, kThings };
+        at.inName = name (kInX);
+        at.inWords = words (kInX);
+        return at;
+    }
+}
+
+const PanelLayout& panelLayout (ViewId view)
+{
+    static const PanelLayout full = makeFull(), simple = makeSimple();
+    return view == ViewId::Full ? full : simple;
+}
+
+juce::Rectangle<float> subtitleBox()
+{
+    return { 140.0f + textWidth (titleFont(), kTitle) + 22.0f, 20.0f, textWidth (subtitleFont(), kSubtitle) + 8.0f, 46.0f };
 }
 
 //==============================================================================
@@ -148,11 +283,11 @@ float knobAngle (int knob, float value) noexcept
     return rad (-geo::kRotaryHalf + 2.0f * geo::kRotaryHalf * p);
 }
 
-juce::Rectangle<float> knobLabelBox (int knob, int k)
+juce::Rectangle<float> knobLabelBox (const KnobPlace& at, int knob, int k)
 {
     const auto& s = knobSpec (knob);
     const auto& l = s.labels[(size_t) k];
-    return labelBox (s.centre, knobAngle (knob, l.first), l.second, s.scaleRadius() + (s.big ? 11.0f : 9.0f));
+    return labelBox (at.centre, knobAngle (knob, l.first), l.second, (s.scaleRadius() + (s.big ? 11.0f : 9.0f)) * at.size, at.scaleText);
 }
 
 juce::Rectangle<float> wellBox (juce::Point<float> c, bool big)
@@ -183,21 +318,6 @@ juce::Rectangle<float> lowMonoLabelBox (int k)
 {
     return labelBox (lowMonoCentre(), rad (lowMonoAngleDeg (kLowMonoLabelAt[k])), lowMonoLabel (k), geo::kDotR + 7.0f);
 }
-
-juce::Rectangle<float> fanWindow() { return { geo::kWinX, geo::kWinY, geo::kWinW, geo::kWinH }; }
-juce::Rectangle<float> fanFace() { return fanWindow().reduced (geo::kFaceInset); }
-juce::Point<float> fanPivot() { return { geo::kFanX, geo::kFanY }; }
-
-juce::Rectangle<float> fanTextBox (bool after)
-{
-    const auto f = fanFace();
-    const Rect row (f.getX() + 10.0f, f.getBottom() - 23.0f, f.getWidth() - 20.0f, 20.0f);
-    return after ? row.withLeft (row.getRight() - 150.0f) : row.withWidth (150.0f);
-}
-
-juce::Rectangle<float> correlationBar() { return { geo::kCorrX, geo::kCorrY, geo::kCorrW, geo::kCorrH }; }
-juce::Rectangle<float> loudnessBox() { return wellBox ({ geo::kMatchX, geo::kSmallY }, false); }
-juce::Point<float> inLeverCentre() { return { geo::kInX, geo::kLeverY }; }
 
 //==============================================================================
 void drawScrew (juce::Graphics& g, const Palette& p, juce::Point<float> c, float r, float slotDeg)
@@ -389,7 +509,7 @@ void drawFanSticks (juce::Graphics& g, const Palette& p, juce::Point<float> c, f
 }
 
 //==============================================================================
-void drawFaceplate (juce::Graphics& g, const Palette& p)
+void drawFaceplate (juce::Graphics& g, const Palette& p, const PanelLayout& at)
 {
     ++drawCount;
     engraveLog().clear();
@@ -450,19 +570,23 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
     }
 
     // ---- grooves: beside the window, and between the large knobs and the small ones
-    for (float x : { geo::kGrooveL, geo::kGrooveR })
+    auto groove = [&] (float x, float y, float w, float h)
     {
         g.setColour (shade);
-        g.fillRect (x - 0.5f, geo::kGrooveTop, 1.0f, geo::kGrooveBottom - geo::kGrooveTop);
+        g.fillRect (x, y, w, h);
         g.setColour (shine);
-        g.fillRect (x + 0.5f, geo::kGrooveTop, 1.0f, geo::kGrooveBottom - geo::kGrooveTop);
+        g.fillRect (w > h ? x : x + 1.0f, w > h ? y + 1.0f : y, w, h);
+    };
+    if (at.simple())
+    {
+        groove (68.0f, 411.5f, 1064.0f, 1.0f);
     }
-    for (float x : { geo::kSidesX, geo::kCentreX })
+    else
     {
-        g.setColour (shade);
-        g.fillRect (x - 150.0f, geo::kGrooveY - 0.5f, 300.0f, 1.0f);
-        g.setColour (shine);
-        g.fillRect (x - 150.0f, geo::kGrooveY + 0.5f, 300.0f, 1.0f);
+        for (float x : { geo::kGrooveL, geo::kGrooveR })
+            groove (x - 0.5f, geo::kGrooveTop, 1.0f, geo::kGrooveBottom - geo::kGrooveTop);
+        for (float x : { geo::kSidesX, geo::kCentreX })
+            groove (x - 150.0f, geo::kGrooveY - 0.5f, 300.0f, 1.0f);
     }
 
     // ---- screws
@@ -479,15 +603,12 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         const Pt c { 98.0f, 58.0f };
         drawFanLeaf (g, p, c, 15.0f, 32.0f, rad (52.0f));
         drawFanSticks (g, p, c, 15.0f, 32.0f, rad (52.0f));
-        const auto title = uiFont (30.0f, true).withExtraKerningFactor (0.12f);
-        const float tw = textWidth (title, "SENSU");
-        engrave (g, p, "SENSU", { 140.0f, 14.0f, tw + 8.0f, 52.0f }, title, J::centredLeft, p.ink, "title");
-        const auto sub = uiFont (17.0f).withExtraKerningFactor (0.18f);
-        const juce::String subText ("STEREO WIDTH, CENTER ATTACK");
-        engrave (g, p, subText, { 140.0f + tw + 22.0f, 20.0f, textWidth (sub, subText) + 8.0f, 46.0f }, sub, J::centredLeft, p.inkDim, "title");
+        engrave (g, p, kTitle, { 140.0f, 14.0f, textWidth (titleFont(), kTitle) + 8.0f, 52.0f }, titleFont(), J::centredLeft, p.ink, "title");
+        engrave (g, p, kSubtitle, subtitleBox(), subtitleFont(), J::centredLeft, p.inkDim, "title");
     }
 
     // ---- section titles
+    if (! at.simple())
     {
         const auto f = uiFont (22.0f, true).withExtraKerningFactor (0.12f);
         engrave (g, p, "SIDES", { geo::kLeft, geo::kTitleY, textWidth (f, "SIDES") + 6.0f, geo::kTitleH }, f, J::centredLeft, p.ink, "section");
@@ -495,78 +616,90 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         engrave (g, p, "CENTER", { geo::kRight - w, geo::kTitleY, w, geo::kTitleH }, f, J::centredRight, p.ink, "section");
     }
 
-    // ---- knobs: scale, caption (the caps and the value wells are moving parts)
+    auto words = [&] (const juce::String& text, const Rect& box, float height = kWordsText)
+    {
+        if (! box.isEmpty())
+            engrave (g, p, text, box, uiFont (height), J::centred, p.inkDim, "words");
+    };
+
+    // ---- knobs: scale, name (the caps and the value wells are moving parts)
     for (int k = 0; k < kNumKnobs; ++k)
     {
         const auto& s = knobSpec (k);
-        const float r0 = s.scaleRadius();
+        const auto& q = at.knobs[k];
+        if (! q.shown)
+            continue;
+        const float r0 = s.scaleRadius() * q.size;
         for (float v : s.ticks)
-            tick (g, p, s.centre, r0, r0 + (s.big ? 5.0f : 4.0f), knobAngle (k, v), 1.2f, p.inkDim);
+            tick (g, p, q.centre, r0, r0 + (s.big ? 5.0f : 4.0f) * q.size, knobAngle (k, v), 1.2f * q.size, p.inkDim);
         for (int i = 0; i < (int) s.labels.size(); ++i)
         {
-            tick (g, p, s.centre, r0, r0 + (s.big ? 9.0f : 7.0f), knobAngle (k, s.labels[(size_t) i].first), 1.8f, p.ink);
-            engrave (g, p, s.labels[(size_t) i].second, knobLabelBox (k, i), scaleFont(), J::centred, p.ink, "scale");
+            tick (g, p, q.centre, r0, r0 + (s.big ? 9.0f : 7.0f) * q.size, knobAngle (k, s.labels[(size_t) i].first), 1.8f * q.size, p.ink);
+            engrave (g, p, s.labels[(size_t) i].second, knobLabelBox (q, k, i), scaleFont (q.scaleText), J::centred, p.ink, "scale");
         }
-        engrave (g, p, s.caption, captionBox (s.centre, s.big), captionFont (s.big), J::centred, p.ink, "caption");
-        solid (circle (s.centre, s.radius()), true, "cap");
-        solid (wellBox (s.centre, s.big), false, "well");
+        engrave (g, p, s.caption, q.name, nameFont (q.nameText, q.nameSpacing), J::centred, p.ink, "caption");
+        words (knobWords (k), q.words, s.big ? kBigWordsText : kWordsText);
+        solid (circle (q.centre, s.radius() * q.size), true, "cap");
+        solid (q.well, false, "well");
     }
     {   // the ring around ATTACK at rest
-        const auto& s = knobSpec (kAttackKnob);
+        const auto& q = at.knobs[kAttackKnob];
+        const float r = geo::kRingR * q.size;
         juce::Path ring;
-        ring.addCentredArc (s.centre.x, s.centre.y, geo::kRingR, geo::kRingR, 0.0f, rad (-geo::kRotaryHalf), rad (geo::kRotaryHalf), true);
+        ring.addCentredArc (q.centre.x, q.centre.y, r, r, 0.0f, rad (-geo::kRotaryHalf), rad (geo::kRotaryHalf), true);
         g.setColour (p.ringOff);
-        g.strokePath (ring, juce::PathStrokeType (geo::kRingW));
+        g.strokePath (ring, juce::PathStrokeType (geo::kRingW * q.size));
     }
+    if (const auto& q = at.knobs[kNumKnobs]; q.shown)
     {
-        const auto c = lowMonoCentre();
         for (int i = 0; i < 3; ++i)
             engrave (g, p, lowMonoLabel (i), lowMonoLabelBox (i), scaleFont(), J::centred, p.ink, "scale");
-        engrave (g, p, "LOW MONO", captionBox (c, false), captionFont (false), J::centred, p.ink, "caption");
-        solid (circle (c, geo::kSmallR), true, "cap");
-        solid (wellBox (c, false), false, "well");
+        engrave (g, p, "LOW MONO", q.name, nameFont (q.nameText), J::centred, p.ink, "caption");
+        solid (circle (q.centre, geo::kSmallR), true, "cap");
+        solid (q.well, false, "well");
     }
 
     // ---- the fan's window: glass, the directions
     {
-        const auto window = fanWindow(), face = fanFace();
-        const auto c = fanPivot();
+        const auto window = at.fan.window, face = at.fan.face;
+        const auto c = at.fan.pivot;
+        const float R = at.fan.radius;
         g.setColour (shine);
         g.fillRoundedRectangle (window.translated (0.0f, 1.0f), 8.0f);
         g.setColour (p.bezel);
         g.fillRoundedRectangle (window, 8.0f);
-        g.setGradientFill (juce::ColourGradient (p.glassHi, c.x, c.y - 0.6f * geo::kFanR, p.glassLo, face.getX(), face.getBottom(), true));
+        g.setGradientFill (juce::ColourGradient (p.glassHi, c.x, c.y - 0.6f * R, p.glassLo, face.getX(), face.getBottom(), true));
         g.fillRoundedRectangle (face, 5.0f);
         solid (window, false, "window");
         g.setColour (p.glassLine);
         for (float r : { 0.5f, 1.0f })
         {
             juce::Path arc;
-            arc.addCentredArc (c.x, c.y, r * geo::kFanR, r * geo::kFanR, 0.0f, rad (-90.0f), rad (90.0f), true);
+            arc.addCentredArc (c.x, c.y, r * R, r * R, 0.0f, rad (-90.0f), rad (90.0f), true);
             g.strokePath (arc, juce::PathStrokeType (r == 1.0f ? 1.2f : 0.8f));
         }
-        const auto f = uiFont (kGlassText, true);
+        const auto f = uiFont (at.fan.text, true);
+        const float size = at.fan.text / kGlassText;
         struct D { float deg; const char* name; };
         for (const auto& d : { D { -45.0f, "L" }, D { 0.0f, "C" }, D { 45.0f, "R" } })
         {
             const float a = rad (d.deg);
-            const auto a0 = polar (c, 0.12f * geo::kFanR, a), a1 = polar (c, geo::kFanR + 4.0f, a);
+            const auto a0 = polar (c, 0.12f * R, a), a1 = polar (c, R + 4.0f, a);
             g.setColour (p.glassLine);
             g.drawLine (a0.x, a0.y, a1.x, a1.y, 1.0f);
-            const Rect box = Rect (18.0f, 20.0f).withCentre (polar (c, geo::kFanR + 16.0f, a));
+            const Rect box = Rect (18.0f * size, 20.0f * size).withCentre (polar (c, R + 16.0f * size, a));
             recordText (d.name, box, f, J::centred, "fan");
             g.setFont (f);
             g.setColour (p.glassText);
             g.drawText (d.name, box, J::centred, false);
         }
         g.setColour (p.glassLine);
-        g.drawLine (c.x - geo::kFanR, c.y, c.x + geo::kFanR, c.y, 1.0f);
+        g.drawLine (c.x - R, c.y, c.x + R, c.y, 1.0f);
     }
 
     // ---- correlation: the part under 0 is where the sides would cancel in mono
     {
-        const auto r = correlationBar();
-        const auto f = scaleFont();
+        const auto r = at.correlation;
         g.setColour (shine);
         g.fillRoundedRectangle (r.translated (0.0f, 1.0f), 4.0f);
         g.setColour (p.bar0);
@@ -574,22 +707,28 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         g.setColour (p.barRed);
         g.fillRoundedRectangle (r.reduced (1.5f).withRight (r.getCentreX()), 2.5f);
         solid (r, false, "correlation");
-        engrave (g, p, "-1", { r.getX() - 34.0f, r.getCentreY() - 10.0f, 28.0f, 20.0f }, f, J::centredRight, p.ink, "scale");
-        engrave (g, p, "+1", { r.getRight() + 6.0f, r.getCentreY() - 10.0f, 28.0f, 20.0f }, f, J::centredLeft, p.ink, "scale");
+        const auto f = at.simple() ? uiFont (kWordsText) : scaleFont();
+        engrave (g, p, at.simple() ? ko (u8"모노 주의") : "-1", at.barEnds[0], f, J::centredRight, at.simple() ? p.inkDim : p.ink, "scale");
+        engrave (g, p, at.simple() ? ko (u8"모노 안전") : "+1", at.barEnds[1], f, J::centredLeft, at.simple() ? p.inkDim : p.ink, "scale");
     }
 
     // ---- LISTEN, LOUDNESS, OVER, IN
     {
-        const auto f = captionFont (false);
-        engrave (g, p, "LISTEN", captionBox ({ geo::kListenX, geo::kSmallY }, false), f, J::centred, p.ink, "caption");
-        engrave (g, p, "LOUDNESS", captionBox ({ geo::kMatchX, geo::kSmallY }, false), f, J::centred, p.ink, "caption");
-        solid (loudnessBox(), false, "well");
-        engrave (g, p, "OVER", { geo::kOverX + 13.0f, geo::kOverY - 10.0f, 52.0f, 20.0f }, scaleFont(), J::centredLeft, p.ink, "lamp");
-        solid (circle ({ geo::kOverX, geo::kOverY }, geo::kLampR + 2.0f), true, "lamp");
-        const auto c = inLeverCentre();
-        engrave (g, p, "IN", { c.x - 26.0f, geo::kSmallY + geo::kSmallCaptionDy, 52.0f, geo::kCaptionH }, f, J::centred, p.ink, "caption");
-        solid ({ c.x - geo::kLeverHalfW, c.y - geo::kLeverHalfH, 2.0f * geo::kLeverHalfW, 2.0f * geo::kLeverHalfH }, false, "lever");
-        solid (circle ({ geo::kInLampX, c.y }, geo::kLampR + 2.0f), true, "lamp");
+        const auto f = nameFont (at.nameText);
+        if (! at.listenName.isEmpty())
+            engrave (g, p, "LISTEN", at.listenName, f, J::centred, p.ink, "caption");
+        engrave (g, p, "LOUDNESS", at.loudnessName, f, J::centred, p.ink, "caption");
+        solid (at.loudness, false, "well");
+        engrave (g, p, "OVER", at.overName, at.simple() ? f : scaleFont(), at.simple() ? J::centred : J::centredLeft, p.ink, "lamp");
+        solid (circle (at.over, at.overLampR + 2.0f), true, "lamp");
+        engrave (g, p, "IN", at.inName, f, J::centred, p.ink, "caption");
+        const float s = at.leverSize;
+        solid (Rect (2.0f * geo::kLeverHalfW * s, 2.0f * geo::kLeverHalfH * s).withCentre (at.lever), false, "lever");
+        solid (circle (at.inLamp, geo::kLampR * s + 2.0f), true, "lamp");
+        words (ko (u8"원음보다 커진 양"), at.loudnessWords);
+        words (ko (u8"원음과 크기 맞추기"), at.matchWords);
+        words (ko (u8"넘치면 켜짐"), at.overWords);
+        words (ko (u8"끄면 원음 그대로"), at.inWords);
     }
 
     // ---- hint bar

@@ -78,12 +78,19 @@ void SensuLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
         if (down)       c = c.interpolatedWith (p.accent, 0.30f);
         else if (over)  c = c.interpolatedWith (p.accent, 0.15f);
     }
-    const float corner = 5.0f;
+    auto shape = [&b] (juce::Rectangle<float> q)              // (the two halves of the view's switch are joined)
+    {
+        const float corner = 5.0f;
+        const bool left = ! b.isConnectedOnLeft(), right = ! b.isConnectedOnRight();
+        juce::Path s;
+        s.addRoundedRectangle (q.getX(), q.getY(), q.getWidth(), q.getHeight(), corner, corner, left, right, left, right);
+        return s;
+    };
     g.setColour (c.withMultipliedAlpha (b.isEnabled() ? 1.0f : kOffAlpha));
-    g.fillRoundedRectangle (r, corner);
+    g.fillPath (shape (r));
     // what is on has an edge of its own, not only another shade
     g.setColour (b.getToggleState() ? p.buttonOnLine : p.wellLine);
-    g.drawRoundedRectangle (b.getToggleState() ? r.reduced (0.5f) : r, corner, b.getToggleState() ? 2.0f : 1.0f);
+    g.strokePath (shape (b.getToggleState() ? r.reduced (0.5f) : r), juce::PathStrokeType (b.getToggleState() ? 2.0f : 1.0f));
 }
 
 // JUCE squeezes button text sideways (down to 70 %) when it thinks it might not fit; draw it at its true width
@@ -95,7 +102,7 @@ void SensuLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, b
     g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred, false);
 }
 
-juce::Font SensuLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (kButtonText, true); }
+juce::Font SensuLookAndFeel::getTextButtonFont (juce::TextButton& b, int) { return uiFont (b.getProperties().getWithDefault ("textSize", kButtonText), true); }
 juce::Font SensuLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font SensuLookAndFeel::getPopupMenuFont() { return uiFont (kButtonText); }
 

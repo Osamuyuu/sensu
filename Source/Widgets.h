@@ -86,14 +86,15 @@ public:
     static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd + drag: a tenth of the movement
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
-    static juce::Rectangle<int> panelBounds (int knob);
+    void setPlace (const KnobPlace&);
 
     std::function<void()> onEdited;
 
 private:
     juce::RangedAudioParameter* param = nullptr;
+    int knob = 0;
     float radius = 28.0f;
-    bool dragging = false;
+    bool dragging = false, replaced = false;      // replaced: put at another place (the other view) in the middle of a drag
     juce::Point<float> downPos, lastPos, fedPos;  // the mouse (at the press, last), and the position the slider is handed instead
     double downProportion = 0.0;                  // where the knob was at the press
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
@@ -108,6 +109,7 @@ public:
     ValueWell (juce::AudioProcessorValueTreeState&, const juce::String& paramID);
     void paint (juce::Graphics&) override;
     void applyThemeColours();
+    void setTextSize (float height);
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     /** Shows the parameter's value; not while one is being typed (that would close the box and lose what is typed):
         then the editor's next tick after the typing does it (refreshIfStale). */
@@ -118,6 +120,7 @@ public:
 
 private:
     juce::RangedAudioParameter* param = nullptr;
+    float textSize = kValueText;
     bool stale = false;
     juce::ParameterAttachment attachment;
 };
@@ -130,9 +133,11 @@ public:
     void paint (juce::Graphics&) override;
     void setText (const juce::String&);
     const juce::String& getText() const noexcept { return text; }
+    void setTextSize (float height) { textSize = height; repaint(); }
 
 private:
     juce::String text;
+    float textSize = kValueText;
 };
 
 //==============================================================================
@@ -148,13 +153,15 @@ public:
     bool isUp() const noexcept { return up; }
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     /** In this component's coordinates. */
-    juce::Point<float> leverCentre() const;
-    static juce::Rectangle<int> panelBounds();
+    juce::Point<float> leverCentre() const { return lever - getPosition().toFloat(); }
+    void setPlace (juce::Point<float> leverCentre, juce::Point<float> lampCentre, float size);
 
     std::function<void()> onEdited;
 
 private:
     juce::RangedAudioParameter* param = nullptr;
+    juce::Point<float> lever, lamp;             // on the panel
+    float size = 1.0f;
     bool up = true;
     juce::ParameterAttachment attachment;
 };
@@ -168,6 +175,7 @@ public:
     void paint (juce::Graphics&) override;
     bool hitTest (int x, int y) override;    // the lens and its rim (the glow around it is not a target)
     float getLensRadius() const noexcept { return radius + 2.0f; }
+    void setPlace (juce::Point<float> centre, float lensRadius);
     void setTarget (float t) noexcept { target = juce::jlimit (0.0f, 1.0f, t); }
     void tick (float dtSeconds);
     float getBrightness() const noexcept { return brightness; }
@@ -176,6 +184,21 @@ public:
 
 private:
     float radius = 6.0f, brightness = 0.0f, target = 0.0f;
+};
+
+/** The word OVER on a red ground, over the engraved one: it lights up with the lamp. */
+class LitWord : public juce::Component
+{
+public:
+    explicit LitWord (juce::String word) : text (std::move (word)) { setInterceptsMouseClicks (true, false); }
+    void paint (juce::Graphics&) override;
+    void setTextSize (float height) { textSize = height; repaint(); }
+    void setBrightness (float);
+    float getBrightness() const noexcept { return brightness; }
+
+private:
+    juce::String text;
+    float textSize = kScaleText, brightness = 0.0f;
 };
 
 //==============================================================================
@@ -189,10 +212,10 @@ public:
     void setReading (float db) noexcept;              // dB with its sign, from the audio since the last call
     void tick (float dtSeconds);
     float getShownDb() const noexcept { return shown; }
-    static juce::Rectangle<int> panelBounds();
+    void setPlace (const KnobPlace&);
 
 private:
-    float shown = 0.0f, drawn = 0.0f;
+    float shown = 0.0f, drawn = 0.0f, size = 1.0f;
 };
 
 //==============================================================================
@@ -221,6 +244,7 @@ public:
     /** Nothing plays: the dots fade, the fan stays as it was for a moment and closes. */
     void setSilent();
     void setBypassed (bool);
+    void setPlace (const PanelLayout&);
     void tick (float dtSeconds);
 
     /** Half the opening in degrees, before and after; negative: nothing to show. */
@@ -229,10 +253,13 @@ public:
     float getFade() const noexcept { return fade; }
     int getNumDots() const noexcept { return (int) dots.size(); }
     juce::String widthText (bool after) const;
+    /** What stands under the fan while nothing plays (Simple): what it shows. */
+    static juce::String restText();
 
 private:
     void changed();
-    std::vector<juce::Point<float>> dots;             // mid up, side to the right; scaled, relative to the pivot
+    const PanelLayout* at = &panelLayout (ViewId::Full);
+    std::vector<juce::Point<float>> dots;             // mid up, side to the right; relative to the pivot, 1 = the fan's radius
     float shownDeg[2] {}, wantedDeg[2] {}, fade = 0.0f, peak = 1.0e-3f;
     bool known = false, silent = true, bypassed = false, dirty = false;
 };
@@ -248,12 +275,22 @@ public:
     void tick (float dtSeconds);
     float getValue() const noexcept { return shown; }
     bool isLit() const noexcept { return fade > 0.0f; }
-    static juce::Rectangle<int> panelBounds();
+    void setPlace (juce::Rectangle<float> bar, float markerSize);
 
 private:
+    juce::Rectangle<float> place;                     // the bar on the panel
+    float size = 1.0f;
     double cross = 0.0, left = 0.0, right = 0.0;
     float shown = 1.0f, wanted = 1.0f, fade = 0.0f;
     bool silent = true;
+};
+
+/** Simple: LISTEN is on (one hears MONO or SIDE only). Says so in the header; a click goes back to stereo. */
+class ListenMark : public juce::Button
+{
+public:
+    ListenMark() : juce::Button ("Listen") {}
+    void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
 /** Settings (gear) button: theme and UI scale. */

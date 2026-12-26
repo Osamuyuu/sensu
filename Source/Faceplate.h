@@ -8,7 +8,8 @@
 namespace sensu
 {
 
-/** Where everything on the front panel sits, in logical pixels (the editor scales the whole view). */
+/** Where everything on the front panel sits, in logical pixels (the editor scales the whole view): the Full view. The
+    Simple view takes its knobs, its fan and so on from here, at another place and size (see PanelLayout). */
 namespace geo
 {
     constexpr int kWidth = 1200, kHeight = 600;
@@ -60,7 +61,7 @@ enum KnobId { kWidthKnob, kSpaceKnob, kShuffleKnob, kAttackKnob, kLengthKnob, kF
 struct KnobSpec
 {
     juce::String paramID, caption;
-    juce::Point<float> centre;
+    juce::Point<float> centre;                 // in Full
     bool big = false;
     float lo = 0.0f, hi = 1.0f;
     bool ratio = false;                        // equal steps of the knob are equal ratios
@@ -72,11 +73,51 @@ struct KnobSpec
 const KnobSpec& knobSpec (int knob);
 /** Pointer angle of a value: -135 .. +135 degrees from 12 o'clock (radians). */
 float knobAngle (int knob, float value) noexcept;
-/** Box of the k-th engraved label of a knob. */
-juce::Rectangle<float> knobLabelBox (int knob, int k);
-/** Value well and caption under a knob. */
+/** Value well and caption under a knob in Full. */
 juce::Rectangle<float> wellBox (juce::Point<float> centre, bool big);
 juce::Rectangle<float> captionBox (juce::Point<float> centre, bool big);
+
+//==============================================================================
+/** Where a knob stands in a view, how large it is, its value well and the boxes of its lettering. */
+struct KnobPlace
+{
+    bool shown = false;
+    juce::Point<float> centre;
+    float size = 1.0f;                         // of the cap, its ticks and the distance of its numbers: 1 = as in Full
+    float scaleText = kScaleText, valueText = kValueText, nameText = kNameText, nameSpacing = 0.05f;
+    juce::Rectangle<float> well, name, words;  // words: what it does, in a few plain ones (Simple)
+};
+
+struct FanPlace
+{
+    juce::Rectangle<float> window, face;
+    juce::Point<float> pivot;
+    float inner = 0.0f, radius = 0.0f, text = kGlassText;
+    juce::Rectangle<float> row;                // under the fan: the width before (left) and after (right)
+    juce::Rectangle<float> widthBox (bool after) const { return after ? row.withLeft (row.getRight() - 150.0f) : row.withWidth (150.0f); }
+};
+
+/** One view of the panel: the picture of it (drawFaceplate) and the moving parts take their places from here. */
+struct PanelLayout
+{
+    ViewId view = ViewId::Full;
+    KnobPlace knobs[kNumKnobs + 1];            // KnobId order, then LOW MONO
+    FanPlace fan;
+    juce::Rectangle<float> correlation, barEnds[2];
+    float correlationSize = 1.0f;              // of the marker
+    float valueText = kValueText, nameText = kNameText;             // LOUDNESS, OVER, IN, LISTEN
+    juce::Rectangle<float> loudness, loudnessName, loudnessWords, match, matchWords, mono, side, listenName;
+    juce::Point<float> over, lever, inLamp;
+    float overLampR = geo::kLampR, leverSize = 1.0f;
+    juce::Rectangle<float> overName, overWords, inName, inWords;
+    bool simple() const noexcept { return view == ViewId::Simple; }
+};
+const PanelLayout& panelLayout (ViewId);
+/** The line of text in the header; LISTEN's mark lies over it (Simple). */
+juce::Rectangle<float> subtitleBox();
+
+/** Box of the k-th engraved label of a knob. */
+juce::Rectangle<float> knobLabelBox (const KnobPlace&, int knob, int k);
 
 /** LOW MONO: a knob with detents, its positions, and the ones that have a label engraved. */
 juce::Point<float> lowMonoCentre();
@@ -87,18 +128,6 @@ juce::Rectangle<float> lowMonoLabelBox (int k);
 
 /** Radius at which a label of half size halfW x halfH centred on the ray at angle a (radians) stays outside `clear`. */
 float labelRadius (float a, float halfW, float halfH, float clear) noexcept;
-
-//==============================================================================
-// The fan's window
-juce::Rectangle<float> fanWindow();
-juce::Rectangle<float> fanFace();
-juce::Point<float> fanPivot();
-/** The row under the fan for the two widths: before (left) and after (right). */
-juce::Rectangle<float> fanTextBox (bool after);
-juce::Rectangle<float> correlationBar();
-/** The well that shows how much louder the sound has become. */
-juce::Rectangle<float> loudnessBox();
-juce::Point<float> inLeverCentre();
 
 //==============================================================================
 /** One piece of lettering and the room it has (for the UI test: nothing squeezed, cut off or overlapping). */
@@ -146,6 +175,6 @@ void drawFanLeaf (juce::Graphics&, const Palette&, juce::Point<float> pivot, flo
 void drawFanSticks (juce::Graphics&, const Palette&, juce::Point<float> pivot, float inner, float outer, float half);
 
 /** Everything on the panel that does not move: plate, ears, grooves, screws, lettering, scales, the window. */
-void drawFaceplate (juce::Graphics&, const Palette&);
+void drawFaceplate (juce::Graphics&, const Palette&, const PanelLayout&);
 
 } // namespace sensu

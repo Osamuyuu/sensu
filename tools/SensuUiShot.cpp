@@ -705,9 +705,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     auto* ed = dynamic_cast<SensuAudioProcessorEditor*> (edOwner.get());
     auto* view = &ed->getView();
     view->useManualClockForTesting();
+    check1 ("first open: the Simple view", currentView() == ViewId::Simple && view->getShownView() == ViewId::Simple && ! testSettings.existsAsFile());
+    checkText ("... whose hint bar says what the plug-in is for", view->hintLabel.getText(), ko (u8"Sensu — 좌우를 넓히고, 가운데에서 때리는 소리를 또렷하게 살립니다"));
+    // the checks from here to U23 are about the Full view, where everything is
+    SharedResourcePointer<ThemeManager>()->setView (ViewId::Full);
 
     double simMs = 1000.0;
     int audioPos = 0;
+    float audioGain = 1.0f;
     auto tickView = [&] (double ms)
     {
         simMs += ms;
@@ -723,6 +728,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             if (audioPos + block > len) audioPos = 0;
             for (int c = 0; c < 2; ++c)
                 buf.copyFrom (c, 0, signal, c, audioPos, block);
+            buf.applyGain (audioGain);
             proc->processBlock (buf, midi);
             audioPos += block;
             fakeMs += 11;
@@ -830,7 +836,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         {
             Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
             Graphics g (img);
-            drawFaceplate (g, pal());
+            drawFaceplate (g, pal(), panelLayout (view->getShownView()));
         }
         const auto& texts = engraveLog();
         auto solids = solidsLog();
@@ -913,8 +919,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (auto t : { "+12.0 dB", "-12.0 dB", "-" })
             fits (t, (float) view->loudness.getWidth());
         check1 (label + " every value fits its well (tightest '" + worstWellText + "' " + String (worstWell, 1) + " px to spare)", worstWell >= 0.0f);
-        check1 (label + " the widths under the fan fit", textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"OUT 180\u00B0")) <= fanTextBox (true).getWidth()
-                                                             && textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"IN 180\u00B0")) <= fanTextBox (false).getWidth());
+        check1 (label + " the widths under the fan fit", textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"OUT 180\u00B0")) <= panelLayout (ViewId::Full).fan.widthBox (true).getWidth()
+                                                             && textWidth (uiFont (kGlassText, true), String::fromUTF8 (u8"IN 180\u00B0")) <= panelLayout (ViewId::Full).fan.widthBox (false).getWidth());
         for (auto* b : { &view->undoButton, &view->redoButton, &view->copyButton, &view->monoButton, &view->sideButton, &view->matchButton })
             for (const auto& t : { b->getButtonText(), String ("Copy to A") })
             {
@@ -942,7 +948,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // drawn again at the normal width for the tests below
         Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
         Graphics g (img);
-        drawFaceplate (g, pal());
+        drawFaceplate (g, pal(), panelLayout (view->getShownView()));
     }
 
     // ================================================================ hints (U2: they fit; U13: they start with the name)
@@ -1096,7 +1102,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         int wrong = 0, reached = 0;
         for (auto* c : view->getChildren())
         {
-            if (c == &view->hintLabel || c == &view->versionLabel || c == &view->attackRing)
+            if (c == &view->hintLabel || c == &view->versionLabel || c == &view->attackRing || ! c->isVisible())
                 continue;
             for (int y = 0; y < c->getHeight(); ++y)
                 for (int x = 0; x < c->getWidth(); ++x)
@@ -1877,25 +1883,54 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         setP (pid::lowMono, 2.0f);
         setP (pid::attack, 6.0f);
         setP (pid::drive, 25.0f);
-        auto shoot = [&] (const String& suffix)
+        audioGain = 0.7f;                 // (OVER stays dark)
+        auto picture = [&] (const String& suffix)
+        {
+            const File f = File::getCurrentWorkingDirectory().getChildFile (prefix + "_" + suffix + ".png");
+            check1 ("U19 picture " + f.getFileName() + " written", savePng (snapshot (*ed), f));
+        };
+        auto play = [&]
         {
             runAudio (2.6);
             for (int k = 0; k < 200 && std::abs (view->attackRing.getShownDb()) < 4.0f; ++k)     // a moment with the ring out
                 runAudio (0.011);
-            const File f = File::getCurrentWorkingDirectory().getChildFile (prefix + "_" + suffix + ".png");
-            check1 ("U19 picture " + f.getFileName() + " written", savePng (snapshot (*ed), f));
         };
+        for (auto v : { ViewId::Simple, ViewId::Full })
+            for (auto t : { ThemeId::Sakura, ThemeId::Dark })
+            {
+                theme.setView (v);
+                theme.setTheme (t);
+                play();
+                for (float s : { 1.0f, 2.0f, 0.75f })
+                {
+                    theme.setScale (s);
+                    picture (String (v == ViewId::Simple ? "simple" : "full") + (t == ThemeId::Dark ? "_dark" : "") + (s == 1.0f ? "" : s == 2.0f ? "_200" : "_75"));
+                }
+                theme.setScale (1.0f);
+            }
+        // Simple in its other states: LISTEN on and over 0 dBFS, bypassed, nothing playing
+        theme.setView (ViewId::Simple);
+        for (auto t : { ThemeId::Sakura, ThemeId::Dark })
+        {
+            const String suffix (t == ThemeId::Dark ? "_dark" : "");
+            theme.setTheme (t);
+            audioGain = 1.0f;
+            setP (pid::listen, 1.0f);
+            setP (pid::output, 6.0f);
+            play();
+            picture ("simple_listen" + suffix);
+            setP (pid::listen, 0.0f);
+            setP (pid::output, 0.0f);
+            setP (pid::bypass, 1.0f);
+            runAudio (2.6);
+            picture ("simple_bypass" + suffix);
+            setP (pid::bypass, 0.0f);
+            for (int k = 0; k < 300; ++k)
+                tickView (16.7);
+            picture ("simple_rest" + suffix);
+        }
         theme.setTheme (ThemeId::Sakura);
-        theme.setScale (1.0f);
-        shoot ("sakura");
-        theme.setTheme (ThemeId::Dark);
-        shoot ("dark");
-        theme.setTheme (ThemeId::Sakura);
-        theme.setScale (0.75f);
-        shoot ("75");
-        theme.setScale (2.0f);
-        shoot ("200");
-        theme.setScale (1.0f);
+        theme.setView (ViewId::Full);
     }
 
     for (auto* p : proc->getParameters())
