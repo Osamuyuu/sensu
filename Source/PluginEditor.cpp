@@ -95,12 +95,12 @@ MainView::MainView (SensuAudioProcessor& p) : proc (p)
                                        + ko (u8" Hz). SPACE가 0이면 소리가 바뀌지 않습니다 (더블클릭 = ") + num (kShuffleDefaultHz) + ")");
     setHint (*lowMono, ko (u8"LOW MONO — 이 주파수 아래의 좌우를 가운데로 모아 저음을 단단하게 합니다 (") + num (kLowMonoHz[1]) + " ~ "
                            + num (kLowMonoHz[kNumLowMono - 1]) + ko (u8" Hz, 더블클릭 = OFF)"));
-    setHint (*knobs[kAttackKnob], ko (u8"ATTACK — 가운데에서 소리가 때리는 순간만 키웁니다 (") + num (kAttackMinDb) + " ~ " + signedNum (kAttackMaxDb)
-                                      + ko (u8" dB). 이어지는 소리는 그대로, 내리면 부드러워집니다 (더블클릭 = 0)"));
+    setHint (*knobs[kAttackKnob], ko (u8"ATTACK — 가운데에서 때리는 순간만 키웁니다 (") + num (kAttackMinDb) + " ~ " + signedNum (kAttackMaxDb)
+                                      + ko (u8" dB). 나머지 소리는 그대로, 내리면 부드러워집니다 (더블클릭 = 0)"));
     setHint (*knobs[kLengthKnob], ko (u8"LENGTH — 때린 뒤 키운 소리가 남는 길이 (") + num (kLengthMinMs) + " ~ " + num (kLengthMaxMs)
                                       + ko (u8" ms). 짧으면 딱딱 끊기고 길면 몸통까지 커집니다 (더블클릭 = ") + num (kLengthDefaultMs) + ")");
     setHint (*knobs[kFocusKnob], ko (u8"FOCUS — ATTACK이 노리는 높이. LO = 킥처럼 낮은 소리, HI = 스네어·자음처럼 밝은 소리 (더블클릭 = 가운데)"));
-    setHint (*knobs[kDriveKnob], ko (u8"DRIVE — 가운데 소리에만 배음을 더하고 튀는 꼭대기를 둥글게 누릅니다 (0 ~ ") + num (kDriveMax)
+    setHint (*knobs[kDriveKnob], ko (u8"DRIVE — 가운데에만 배음을 더하고 튀는 꼭대기를 둥글게 누릅니다 (0 ~ ") + num (kDriveMax)
                                      + ko (u8" %). 크기는 거의 그대로입니다 (더블클릭 = 0)"));
     setHint (*knobs[kOutputKnob], ko (u8"OUTPUT — 최종 출력 레벨 (") + num (kOutputMinDb) + " ~ " + signedNum (kOutputMaxDb)
                                       + ko (u8" dB). 더블클릭 = 0 dB, Ctrl+드래그 = 미세 조절"));
@@ -110,7 +110,7 @@ MainView::MainView (SensuAudioProcessor& p) : proc (p)
     setHint (lowMonoWell(), "LOW MONO" + typeHint);
 
     setHint (fan, ko (u8"부채가 펼쳐진 만큼이 지금 좌우 폭입니다. 점선은 들어온 소리의 폭, 점은 소리의 위치 (위 = 가운데, L·R = 한쪽 끝)"));
-    setHint (correlation, ko (u8"좌우가 얼마나 닮았는지 — 오른쪽 끝(+1) = 모노, 가운데(0) = 서로 다름. 빨간 쪽에 머물면 모노로 들을 때 소리가 비어 보입니다"));
+    setHint (correlation, ko (u8"좌우가 얼마나 닮았는지 — 오른쪽 끝(+1) = 모노, 가운데(0) = 서로 다름. 빨간 쪽에 머물면 모노로 들을 때 소리가 얇아집니다"));
     setHint (loudness, ko (u8"LOUDNESS — 들어온 소리보다 얼마나 커졌는지 (OUTPUT 앞에서, 최근 10초). MATCH를 누르면 이만큼 되돌립니다"));
     setHint (matchButton, ko (u8"MATCH — OUTPUT을 맞춰 켜기 전과 같은 크기로 만듭니다. 커져서 좋게 들리는 착각 없이 비교할 수 있습니다"));
     setHint (monoButton, ko (u8"MONO — 모노로 합친 소리를 들어 봅니다. 다시 누르면 스테레오. 내보낼 때와 프로젝트를 열 때는 늘 스테레오입니다"));
@@ -182,7 +182,6 @@ void MainView::layout()
         b->setVisible (full);
     monoButton.setBounds (box (at.mono));
     sideButton.setBounds (box (at.side));
-    listenMark.setBounds (box (subtitleBox().withSizeKeepingCentre (subtitleBox().getWidth() + 8.0f, geo::kButtonH)));
 
     // buttons, right to left: gear | Simple, Full | Redo | Undo | Copy to B / A | B | A, each as wide as its text needs
     // (the first ones at the same place in both views)
@@ -203,6 +202,9 @@ void MainView::layout()
     place (copyButton, juce::jmax (widthFor ("Copy to B"), widthFor ("Copy to A")), 18.0f);
     place (bButton, widthFor ("B") + 8.0f, 6.0f);
     place (aButton, widthFor ("A") + 8.0f, 6.0f);
+    const auto line = subtitleBox();                  // (Simple has no A / B: there is room for the mark's own words in any font)
+    listenMark.setBounds (box ({ line.getX() - 4.0f, line.getCentreY() - 0.5f * h,
+                                 juce::jmax (line.getWidth() + 8.0f, widthFor (ko (u8"LISTEN: MONO — 누르면 끕니다")) + 24.0f), h }));
 
     hintLabel.setBounds (box ({ 16.0f, geo::kHintTop, (float) geo::kWidth - 16.0f - geo::kVersionW - 12.0f, (float) geo::kHeight - geo::kHintTop }));
     versionLabel.setBounds (box ({ (float) geo::kWidth - geo::kVersionW - 12.0f, geo::kHintTop, geo::kVersionW, (float) geo::kHeight - geo::kHintTop }));

@@ -936,6 +936,10 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 const float need = textWidth (view->getLookAndFeel().getTextButtonFont (*b, b->getHeight()), t);
                 check1 (label + " '" + t + "' fits its button (" + String (need, 1) + " of " + String (b->getWidth()) + " px)", need <= (float) b->getWidth() - 8.0f);
             }
+        for (const auto& t : texts)
+            if (t.text.startsWith ("STEREO WIDTH") && view->aButton.isVisible())
+                check1 (label + " the line in the header ends well before the buttons (" + String ((float) view->aButton.getX() - t.ink.getRight(), 1) + " px)",
+                        (float) view->aButton.getX() - t.ink.getRight() >= 12.0f);
         const float over = textWidth (nameFont (at.nameText), "OVER");
         check1 (label + " OVER fits its red ground (" + String (over, 1) + " of " + String (view->overWord.getWidth()) + " px)", over <= (float) view->overWord.getWidth());
     };
@@ -2219,8 +2223,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             tickView (16.7);
             checkText (String ("U25 ") + c.what, view->fullButton.getButtonText(), c.button);
             const auto n = view->hiddenSettings().size();
+            const auto start = ko (u8"Full에서 바꾼 설정 ") + String (n) + ko (u8"개: ");
+            // (where the system's letters are much wider than on Windows the longest list is the names alone)
+            const bool roomForAll = textWidth (uiFont (kHintText), start + c.list) <= (float) view->hintLabel.getWidth();
             if (n > 0)
-                checkText ("U25 ... its hint lists them", view->hintFor (&view->fullButton), ko (u8"Full에서 바꾼 설정 ") + String (n) + ko (u8"개: ") + c.list);
+                checkText ("U25 ... its hint lists them", view->hintFor (&view->fullButton), start + (roomForAll ? String (c.list) : view->hiddenSettings (false).joinIntoString (", ")));
             else
                 check1 ("U25 ... its hint says what Full is", view->hintFor (&view->fullButton).startsWith ("Full "));
             check1 ("U25 ... LISTEN's mark is there only while LISTEN is on", view->listenMark.isVisible() == (get (pid::listen) > 0.5f));
@@ -2228,10 +2235,10 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // the longest list has its room; with a wider font it leaves the values out rather than being cut
         auto room = [&] { return (float) view->hintLabel.getWidth() - textWidth (uiFont (kHintText), view->hintFor (&view->fullButton)); };
         check1 ("U25 the longest list fits the hint bar (" + String (room(), 0) + " px to spare)", room() >= 0.0f);
-        setFontStretchForTesting (1.12f);
+        setFontStretchForTesting (1.25f);
         setP (pid::space, -8.9f);           // (the text is laid out anew when the list changes)
         tickView (16.7);
-        checkText ("U25 ... font 12 % wider: the names alone", view->hintFor (&view->fullButton), ko (u8"Full에서 바꾼 설정 7개: SPACE, SHUFFLE, LOW MONO, LENGTH, FOCUS, DRIVE, LISTEN"));
+        checkText ("U25 ... font a quarter wider: the names alone", view->hintFor (&view->fullButton), ko (u8"Full에서 바꾼 설정 7개: SPACE, SHUFFLE, LOW MONO, LENGTH, FOCUS, DRIVE, LISTEN"));
         check1 ("U25 ... which fit (" + String (room(), 0) + " px to spare)", room() >= 0.0f);
         setFontStretchForTesting (1.0f);
         theme.setView (ViewId::Full);

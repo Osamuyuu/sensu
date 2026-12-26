@@ -51,10 +51,18 @@ namespace
     }
 
     // the lettering of the header
-    juce::Font titleFont() { return uiFont (30.0f, true).withExtraKerningFactor (0.12f); }
-    juce::Font subtitleFont() { return uiFont (19.0f).withExtraKerningFactor (0.12f); }
     const char* const kTitle = "SENSU";
     const char* const kSubtitle = "STEREO WIDTH, CENTER ATTACK";
+    constexpr float kTitleX = 140.0f, kSubtitleRight = 528.0f;
+    juce::Font titleFont() { return uiFont (30.0f, true).withExtraKerningFactor (0.12f); }
+    float subtitleX() { return kTitleX + textWidth (titleFont(), kTitle) + 22.0f; }
+    // the line beside the name ends well before the buttons: where the system's letters are wider they stand closer together
+    juce::Font subtitleFont()
+    {
+        const float room = kSubtitleRight - subtitleX(), letters = textWidth (uiFont (19.0f), kSubtitle) / 19.0f;
+        const float height = juce::jlimit (kMinFontHeight, 19.0f, room / letters);
+        return uiFont (height).withExtraKerningFactor (juce::jlimit (0.0f, 0.12f, (room / height - letters) / (float) juce::String (kSubtitle).length()));
+    }
 
     // what the controls of the Simple view do, in a few words
     juce::String knobWords (int knob)
@@ -135,8 +143,8 @@ namespace
         f.row = { f.face.getX() + 13.0f, 344.0f, f.face.getWidth() - 26.0f, 22.0f };
         at.correlation = { 440.0f, 385.0f, 320.0f, 12.0f };
         at.correlationSize = 1.3f;
-        at.barEnds[0] = { 350.0f, 380.0f, 82.0f, 22.0f };
-        at.barEnds[1] = { 768.0f, 380.0f, 82.0f, 22.0f };
+        at.barEnds[0] = { 338.0f, 380.0f, 94.0f, 22.0f };
+        at.barEnds[1] = { 768.0f, 380.0f, 94.0f, 22.0f };
 
         constexpr float kThings = 453.0f, kNames = 484.0f, kNamesH = 28.0f, kWords = 512.0f, kWordsH = 26.0f;      // the three lines
         constexpr float kLoudnessX = 127.0f, kMatchX = 325.0f, kOutputX = 672.0f, kOverX = 872.0f, kInX = 1073.0f;
@@ -185,7 +193,7 @@ const PanelLayout& panelLayout (ViewId view)
 
 juce::Rectangle<float> subtitleBox()
 {
-    return { 140.0f + textWidth (titleFont(), kTitle) + 22.0f, 20.0f, textWidth (subtitleFont(), kSubtitle) + 8.0f, 46.0f };
+    return { subtitleX(), 20.0f, textWidth (subtitleFont(), kSubtitle) + 8.0f, 46.0f };
 }
 
 //==============================================================================
@@ -310,7 +318,7 @@ juce::Rectangle<float> wellBox (juce::Point<float> c, bool big)
 
 juce::Rectangle<float> captionBox (juce::Point<float> c, bool big)
 {
-    return { c.x - (big ? 75.0f : 53.0f), c.y + (big ? geo::kBigCaptionDy : geo::kSmallCaptionDy), big ? 150.0f : 106.0f, geo::kCaptionH };
+    return { c.x - (big ? 75.0f : 62.0f), c.y + (big ? geo::kBigCaptionDy : geo::kSmallCaptionDy), big ? 150.0f : 124.0f, geo::kCaptionH };
 }
 
 juce::Point<float> lowMonoCentre() { return { geo::kSidesX - geo::kPitch, geo::kSmallY }; }
@@ -616,7 +624,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p, const PanelLayout& at)
         const Pt c { 98.0f, 58.0f };
         drawFanLeaf (g, p, c, 15.0f, 32.0f, rad (52.0f));
         drawFanSticks (g, p, c, 15.0f, 32.0f, rad (52.0f));
-        engrave (g, p, kTitle, { 140.0f, 14.0f, textWidth (titleFont(), kTitle) + 8.0f, 52.0f }, titleFont(), J::centredLeft, p.ink, "title");
+        engrave (g, p, kTitle, { kTitleX, 14.0f, textWidth (titleFont(), kTitle) + 8.0f, 52.0f }, titleFont(), J::centredLeft, p.ink, "title");
         engrave (g, p, kSubtitle, subtitleBox(), subtitleFont(), J::centredLeft, p.inkDim, "title");
     }
 
