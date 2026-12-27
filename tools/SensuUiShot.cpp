@@ -9,12 +9,16 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <iostream>
 #include <new>
 #include <string>
 #include <vector>
+#if JUCE_WINDOWS
+ #include <share.h>
+#endif
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -176,6 +180,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     testRoot.createDirectory();
     const File testSettings = testRoot.getChildFile ("Sensu.settings");
     ThemeManager::setSettingsFileForTesting (testSettings);
+    // the size of this computer's screen has no say in the pictures and sizes measured here
+    SensuAudioProcessorEditor::setWorkAreaForTesting ({ 0, 0, 10000, 10000 });
 
     const double sr = 48000.0;
     const int block = 512;
@@ -979,7 +985,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         };
         walk (*view);
         h.add (MainView::defaultHint());
-        h.add (ko (u8"Copy to A — 지금 설정을 A에 그대로 복사합니다"));
+        h.add (ko (u8"Copy to A — 지금 설정을 A에 그대로 복사합니다 (Undo로 되돌릴 수 있습니다)"));
+        h.add (ko (u8"화면에 다 들어오지 않아 창을 100 %로 줄였습니다. 고른 배율(200 %)은 그대로 저장됩니다"));
         h.add (ko (u8"모노 트랙에는 좌우가 없어 쓰이지 않습니다. 스테레오 트랙이나 버스에 걸어 주세요"));
         h.add (ko (u8"MATCH — 소리를 1초 넘게 재생한 뒤에 눌러 주세요 (설정을 바꾸면 그때부터 다시 잽니다)"));
         h.add (ko (u8"MATCH — OUTPUT을 끝까지(-12.0 dB) 돌렸지만 크기 차이가 더 큽니다"));
@@ -2629,6 +2636,504 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (PopupMenu::MenuItemIterator it (menu); it.next();)
             hits += brandHits (it.getItem().text);
         check ("U18 names of products or companies in the lettering, hints, parameters, menu", (float) hits, 0.0f, 0.0f);
+    }
+
+    // ================================================================ U30 LOUDNESS is the reading of the sound that is set
+    {
+        auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::width, 9.0f); setRaw (q, pid::space, 6.0f); });
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
+        auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
+        v.useManualClockForTesting();
+        double t = 1000.0;
+        int pos = 0;
+        auto play = [&] (int blocks)
+        {
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            for (int k = 0; k < blocks; ++k, pos = (pos + block) % (len - block))
+            {
+                for (int c = 0; c < 2; ++c)
+                    buf.copyFrom (c, 0, signal, c, pos, block);
+                fakeMs += 11;
+                p->processBlock (buf, m);
+                v.tick (t += 10.7);
+            }
+        };
+        play (300);
+        const auto before = v.loudness.getText();
+        // the host stops calling the plug-in; WIDTH and SPACE go back to 0
+        setRaw (*p, pid::width, 0.0f);
+        setRaw (*p, pid::space, 0.0f);
+        for (int k = 0; k < 30; ++k)
+            v.tick (t += 16.7);
+        check1 ("U30 WIDTH and SPACE set to 0 while nothing plays: LOUDNESS, " + before + " until then, says nothing now ('" + v.loudness.getText() + "')",
+                before.getFloatValue() > 1.0f && v.loudness.getText() == "-");
+        play (120);
+        check ("U30 ... when it plays again: the new sound's (dB)", v.loudness.getText().getFloatValue(), 0.0f, 0.15f);
+        p->editorBeingDeleted (e.get());
+    }
+
+    // ================================================================ U31 a fine wheel or a touchpad: the parts of a notch add up to a notch
+    {
+        for (int k = 0; k < kNumKnobs; ++k)
+        {
+            auto& kn = *view->knobs[k];
+            const String id = knobSpec (k).paramID;
+            const float interval = (float) kn.getInterval();
+            for (float way : { 1.0f, -1.0f })
+            {
+                float ends[4];
+                int i = 0;
+                for (int parts : { 1, 3, 40, 120 })
+                {
+                    fakeMs += 1000;
+                    clock += 2000;
+                    param (id)->setValueNotifyingHost (0.4f);
+                    for (int j = 0; j < parts; ++j)
+                        wheelRaw (kn, way * 0.5f * (120.0f / (float) parts) / 256.0f);
+                    ends[i++] = get (id);
+                }
+                const float moved = std::abs (ends[0] - param (id)->convertFrom0to1 (0.4f)), tol = jmax (1.01f * interval, 0.002f * std::abs (ends[0]));
+                check1 ("U31 " + knobSpec (k).caption + (way > 0.0f ? " up" : " down") + ": a notch in one, 3, 40 or 120 messages ends at " + String (ends[0], 2) + ", "
+                            + String (ends[1], 2) + ", " + String (ends[2], 2) + ", " + String (ends[3], 2),
+                        moved > 0.0f && std::abs (ends[1] - ends[0]) <= tol && std::abs (ends[2] - ends[0]) <= tol && std::abs (ends[3] - ends[0]) <= tol);
+            }
+        }
+        // a slow swipe is one step of the history
+        auto& kn = *view->knobs[kWidthKnob];
+        fakeMs += 1000;
+        param (pid::width)->setValueNotifyingHost (param (pid::width)->convertTo0to1 (0.0f));
+        const float from = get (pid::width);
+        const int steps = proc->getHistorySizeForTesting();
+        for (int j = 0; j < 100; ++j)
+        {
+            wheelRaw (kn, 0.5f * 6.0f / 256.0f);
+            fakeMs += 10;
+        }
+        const float to = get (pid::width);
+        check1 ("U31 WIDTH swiped five notches in a second: " + String (from, 1) + " -> " + String (to, 1) + ", one undo step", to > from + 1.0f && proc->getHistorySizeForTesting() - steps == 1);
+        proc->undo();
+        check ("U31 ... Undo: back", get (pid::width), from, 1.0e-4f);
+    }
+
+    // ================================================================ U32 OVER is about what goes out, bypassed or not
+    {
+        auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::bypass, 1.0f); });
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
+        auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
+        v.useManualClockForTesting();
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer m;
+        float peak = 0.0f;
+        for (int k = 0; k < 60; ++k)
+        {
+            for (int c = 0; c < 2; ++c)
+                buf.copyFrom (c, 0, signal, c, k * block, block);
+            buf.applyGain (1.5f / jmax (0.1f, buf.getMagnitude (0, block)));
+            fakeMs += 11;
+            p->processBlock (buf, m);
+            peak = jmax (peak, buf.getMagnitude (0, block));
+            v.tick (1000.0 + 10.7 * k);
+        }
+        check1 ("U32 bypassed and over 0 dBFS (output peak " + String (peak, 2) + "): OVER is lit", peak > 1.0f && v.overLamp.getTarget() == 1.0f);
+        p->editorBeingDeleted (e.get());
+    }
+
+    // ================================================================ U33 hints that say how it is
+    {
+        check1 ("U33 the fan and the bar show the stereo sound, and their hints say so: LISTEN does not change them",
+                view->hintFor (&view->fan).contains (ko (u8"LISTEN과 상관없이")) && view->hintFor (&view->correlation).contains (ko (u8"LISTEN과 상관없이")));
+        // the means over the whole signal, played with LISTEN at stereo, MONO and SIDE
+        double means[3][2] {};
+        for (int which = 0; which < 3; ++which)
+        {
+            setP (pid::listen, (float) which);
+            runAudio (1.0);
+            const int blocks = len / block;
+            for (int k = 0; k < blocks; ++k)
+            {
+                runAudio ((double) block / sr);
+                means[which][0] += view->fan.getWidthAfter() / (double) blocks;
+                means[which][1] += view->correlation.getValue() / (double) blocks;
+            }
+        }
+        for (int which : { 1, 2 })
+            check1 (String ("U33 ... LISTEN ") + (which == 1 ? "MONO" : "SIDE") + ": the fan (" + String (means[0][0], 1) + " -> " + String (means[which][0], 1)
+                        + " degrees) and the bar (" + String (means[0][1], 2) + " -> " + String (means[which][1], 2) + ") stay as they were",
+                    std::abs (means[which][0] - means[0][0]) < 1.0 && std::abs (means[which][1] - means[0][1]) < 0.03);
+        setP (pid::listen, 0.0f);
+        for (int k = 0; k < 300; ++k)
+            tickView (16.7);
+        const auto copy = view->hintFor (&view->copyButton);
+        check1 ("U33 Copy's hint says that Undo takes it back", copy.contains ("Undo"));
+        for (auto* b : { &view->monoButton, &view->sideButton })
+            check1 ("U33 " + b->getButtonText() + ": the hint says to switch it off before an export in real time", view->hintFor (b).contains (ko (u8"실시간으로 내보낼 때는 꺼")));
+        check1 ("U33 OUTPUT: fine movement with Ctrl (Cmd) or Shift", view->hintFor (view->knobs[kOutputKnob]).contains ("Shift"));
+    }
+
+    // ================================================================ U34 Ctrl, Cmd and Shift: a tenth of the movement, on every knob
+    for (int k = 0; k < kNumKnobs; ++k)
+    {
+        auto& kn = *view->knobs[k];
+        const String id = knobSpec (k).paramID;
+        float moved[3];
+        int i = 0;
+        for (int key : { 0, (int) ModifierKeys::commandModifier, (int) ModifierKeys::shiftModifier })
+        {
+            param (id)->setValueNotifyingHost (0.3f);
+            const float from = param (id)->getValue();
+            const ModifierKeys mods (ModifierKeys::leftButtonModifier | key);
+            const auto a = centreOf (kn);
+            kn.mouseDown (mk (kn, a, a, 1, false, mods));
+            for (int j = 1; j <= 40; ++j)
+                kn.mouseDrag (mk (kn, a + Point<float> (0.0f, -(float) j), a, 1, true, mods));
+            kn.mouseUp (mk (kn, a + Point<float> (0.0f, -40.0f), a, 1, true, mods));
+            moved[i++] = param (id)->getValue() - from;
+            fakeMs += 1000;
+        }
+        check1 ("U34 " + knobSpec (k).caption + " dragged 40 px: " + String (moved[0], 3) + ", with Ctrl / Cmd " + String (moved[1], 3) + ", with Shift " + String (moved[2], 3),
+                std::abs (moved[0] - 0.16f) < 0.007f && std::abs (moved[1] - 0.016f) < 0.007f && std::abs (moved[2] - 0.016f) < 0.007f);
+    }
+
+    // ================================================================ U35 the wheel during a drag does nothing
+    {
+        auto wheelHeld = [&] (Component& c, float delta)
+        {
+            MouseWheelDetails w {};
+            w.deltaY = delta;
+            const auto a = centreOf (c);
+            c.mouseWheelMove (mk (c, a, a, 0, false, left), w);
+        };
+        for (int k = 0; k <= kNumKnobs; ++k)
+        {
+            auto& c = k < kNumKnobs ? static_cast<Component&> (*view->knobs[k]) : *view->lowMono;
+            const String id = k < kNumKnobs ? knobSpec (k).paramID : String (pid::lowMono), nm = k < kNumKnobs ? knobSpec (k).caption : String ("LOW MONO");
+            fakeMs += 1000;
+            param (id)->setValueNotifyingHost (k < kNumKnobs ? 0.4f : param (id)->convertTo0to1 (3.0f));
+            const auto a = k < kNumKnobs ? centreOf (c) : view->lowMono->capCentre();
+            const int begun = gestures.begun, ended = gestures.ended;
+            c.mouseDown (mk (c, a, a, 1, false, left));
+            c.mouseDrag (mk (c, a + Point<float> (0.0f, -30.0f), a, 1, true, left));
+            const float before = param (id)->getValue();
+            const int during = gestures.begun;
+            for (float d : { -0.5f, -0.02f, -0.02f, -0.2f, 0.5f })
+                wheelHeld (c, d);
+            const bool same = param (id)->getValue() == before && gestures.begun == during && gestures.ended == ended;
+            c.mouseUp (mk (c, a + Point<float> (0.0f, -30.0f), a, 1, true, left));
+            check1 ("U35 " + nm + ": wheel turned while it is dragged: the value stays, no gesture of its own; one gesture in all",
+                    same && param (id)->getValue() == before && gestures.begun - begun == 1 && gestures.ended - ended == 1);
+        }
+    }
+
+    // ================================================================ U36 a right or a middle click changes nothing
+    for (int button : { (int) ModifierKeys::rightButtonModifier, (int) ModifierKeys::middleButtonModifier })
+    {
+        const ModifierKeys mods (button);
+        const String with (button == ModifierKeys::rightButtonModifier ? "right" : "middle");
+        fakeMs += 1000;
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+        setP (pid::lowMono, 1.0f);
+        setP (pid::width, 4.0f);
+        auto values = [&]
+        {
+            std::vector<float> v;
+            for (auto* p : proc->getParameters())
+                v.push_back (p->getValue());
+            return v;
+        };
+        const auto before = values();
+        const int begun = gestures.begun;
+        int moved = 0;
+        for (auto* kn : view->knobs)
+        {
+            dragRaw (*kn, centreOf (*kn), centreOf (*kn) + Point<float> (0.0f, -40.0f), mods);
+            clickRaw (*kn, centreOf (*kn), mods, 1);
+            clickRaw (*kn, centreOf (*kn), mods, 2);
+            kn->mouseDoubleClick (mk (*kn, centreOf (*kn), centreOf (*kn), 2, false, mods));
+            if (values() != before)
+            {
+                ++moved;
+                for (auto* p : proc->getParameters())
+                    p->setValueNotifyingHost (p->getDefaultValue());
+                setP (pid::lowMono, 1.0f);
+                setP (pid::width, 4.0f);
+            }
+        }
+        check ("U36 " + with + " button on the knobs: dragged, clicked, double-clicked: knobs that moved", (float) moved, 0.0f, 0.0f);
+        auto& lm = *view->lowMono;
+        clickRaw (lm, lm.labelCentre (2), mods);
+        clickRaw (lm, lm.dotCentre (4), mods);
+        dragRaw (lm, lm.capCentre(), lm.capCentre() + Point<float> (0.0f, -60.0f), mods);
+        clickRaw (lm, lm.capCentre(), mods, 2);
+        lm.mouseDoubleClick (mk (lm, lm.capCentre(), lm.capCentre(), 2, false, mods));
+        check ("U36 " + with + " button on LOW MONO: a number, a dot, a drag, a double-click: still at", get (pid::lowMono), 1.0f, 0.0f);
+        clickRaw (*view->inLever, view->inLever->leverCentre(), mods);
+        check ("U36 " + with + " click on the lever IN: Bypass", get (pid::bypass), 0.0f, 0.0f);
+        check ("U36 " + with + " button: gestures begun", (float) (gestures.begun - begun), 0.0f, 0.0f);
+        // the buttons (a click is a press and a release over it: whether the press counts is what can be asked here)
+        int press = 0, pressLeft = 0, menus = 0;
+        const auto openMenu = view->gearButton.onClick;
+        view->gearButton.onClick = [&menus] { ++menus; };
+        String which;
+        setP (pid::listen, 1.0f);
+        SharedResourcePointer<ThemeManager>()->setView (ViewId::Simple);
+        tickView (16.7);
+        auto pressed = [&] (Button& b, ModifierKeys m)
+        {
+            const auto a = centreOf (b);
+            Component& c = b;
+            c.mouseDown (mk (c, a, a, 1, false, m));
+            const bool down = b.isDown();
+            c.mouseDrag (mk (c, { -50.0f, -50.0f }, a, 1, true, m));       // (let go beside it: no click, no menu)
+            c.mouseUp (mk (c, { -50.0f, -50.0f }, a, 1, true, m));
+            return down;
+        };
+        auto pressAll = [&] (std::initializer_list<Button*> buttons)
+        {
+            for (auto* b : buttons)
+            {
+                if (pressed (*b, mods)) { ++press; which << " " << b->getName(); }
+                pressLeft += pressed (*b, left) ? 1 : 0;
+            }
+        };
+        pressAll ({ &view->listenMark });
+        setP (pid::listen, 0.0f);
+        SharedResourcePointer<ThemeManager>()->setView (ViewId::Full);
+        tickView (16.7);
+        pressAll ({ &view->monoButton, &view->sideButton, &view->matchButton, &view->aButton, &view->bButton, &view->copyButton, &view->simpleButton, &view->fullButton, &view->gearButton });
+        view->gearButton.onClick = openMenu;
+        check1 ("U36 " + with + " button on the buttons: pressed " + String (press) + which + " (with the left one all " + String (pressLeft) + ")", press == 0 && pressLeft == 10 && menus == 0);
+    }
+
+    // ================================================================ U37 a pause of 0.7 s ends a run of wheel steps: two runs, two undo steps
+    for (int k : { (int) kWidthKnob, (int) kNumKnobs })
+    {
+        auto& c = k < kNumKnobs ? static_cast<Component&> (*view->knobs[k]) : *view->lowMono;
+        const String id = k < kNumKnobs ? knobSpec (k).paramID : String (pid::lowMono), nm = k < kNumKnobs ? knobSpec (k).caption : String ("LOW MONO");
+        fakeMs += 10000;
+        param (id)->setValueNotifyingHost (k < kNumKnobs ? 0.5f : 0.0f);
+        const float start = get (id);
+        const int steps = proc->getHistorySizeForTesting();
+        for (int j = 0; j < 2; ++j) { wheelRaw (c, 0.5f); fakeMs += 100; }
+        const float first = get (id);
+        fakeMs += 600;                    // (0.7 s after the last step)
+        for (int j = 0; j < 2; ++j) { wheelRaw (c, 0.5f); fakeMs += 100; }
+        const float second = get (id);
+        check1 ("U37 " + nm + ": two runs of the wheel, 0.7 s between them (" + String (start, 1) + " -> " + String (first, 1) + " -> " + String (second, 1) + "): two undo steps",
+                proc->getHistorySizeForTesting() - steps == 2 && first > start && second > first);
+        proc->undo();
+        check ("U37 ... Undo: after the first run", get (id), first, 1.0e-4f);
+        proc->undo();
+        check ("U37 ... again: before both", get (id), start, 1.0e-4f);
+    }
+
+    // ================================================================ U38 a settings file that cannot be read, or says something that is no choice
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        theme.setTheme (ThemeId::Dark);
+        theme.setScale (1.5f);
+        theme.setView (ViewId::Full);
+        const File shared = testRoot.getChildFile ("Shared2.settings");
+        testSettings.copyFileTo (shared);
+        ThemeManager::setSettingsFileForTesting (shared);
+        const auto good = shared.loadFileAsString();
+        check1 ("U38 (the file is as this test expects it)", good.contains ("name=\"scale\" val=\"1.5\"") && good.contains ("Dark"));
+        auto wait = [&] { for (int k = 0; k < 61; ++k) tickView (16.7); };
+        auto shown = [&] { return String (themeName (currentTheme())) + " " + String (theme.getScale(), 2) + " " + viewName (currentView()); };
+        int bad = 0;
+        for (const char* scale : { "nan", "inf", "-1", "1.1", "abc", "" })
+        {
+            shared.replaceWithText (good.replace ("name=\"scale\" val=\"1.5\"", String ("name=\"scale\" val=\"") + scale + "\""));
+            wait();
+            if (shown() != "Dark 1.50 Full")
+            {
+                ++bad;
+                say ("    scale \"" + String (scale) + "\": " + shown());
+                theme.setTheme (ThemeId::Dark);
+                theme.setScale (1.5f);
+                theme.setView (ViewId::Full);
+            }
+        }
+        check ("U38 scales that are none (nan, inf, -1, 1.1, abc, nothing) in the settings file: windows that changed", (float) bad, 0.0f, 0.0f);
+        shared.replaceWithText (good.replace ("Dark", "Sakura").replace ("name=\"scale\" val=\"1.5\"", "name=\"scale\" val=\"nan\""));
+        wait();
+        checkText ("U38 ... what else it says counts", shown(), "Sakura 1.50 Full");
+        shared.replaceWithText (good);
+        wait();
+        checkText ("U38 whole again", shown(), "Dark 1.50 Full");
+       #if JUCE_WINDOWS
+        // another program holds the file at the moment the first window opens
+        {
+            const File held = testRoot.getChildFile ("Held.settings");
+            held.replaceWithText (good);
+            ThemeManager::setSettingsFileForTesting (held);
+            FILE* f = nullptr;
+            f = _wfsopen (held.getFullPathName().toWideCharPointer(), L"r", _SH_DENYRW);
+            check1 ("U38 (the file can be locked here)", f != nullptr);
+            {
+                ThemeManager first;                          // (what the first window makes)
+                const auto while_ = String (themeName (currentTheme()));
+                if (f != nullptr)
+                    std::fclose (f);
+                first.syncWithFile();                        // the look once a second
+                checkText ("U38 the settings file is locked when the window opens (" + while_ + "); a second after the lock is gone", String (themeName (currentTheme())) + " " + String (first.getScale(), 2) + " " + viewName (currentView()),
+                           "Dark 1.50 Full");
+            }
+        }
+       #endif
+        ThemeManager::setSettingsFileForTesting (testSettings);
+        theme.setTheme (ThemeId::Sakura);
+        theme.setScale (1.0f);
+        theme.setView (ViewId::Full);
+    }
+
+    // ================================================================ U39 audio that arrives in large parts: the displays do not fall down in between
+    for (int samples : { 16384, 32768 })
+    {
+        auto p = makeProc (samples, [&] (SensuAudioProcessor& q) { setRaw (q, pid::width, 3.0f); });
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
+        auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
+        v.useManualClockForTesting();
+        AudioBuffer<float> buf (2, samples);
+        MidiBuffer m;
+        const double every = 1000.0 * samples / sr;
+        double t = 1000.0, nextBlock = 1000.0;
+        float least = 1.0f;
+        bool lit = true, known = true;
+        for (; t < 13000.0; t += 16.7)
+        {
+            if (t >= nextBlock)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < samples; ++i)
+                        buf.setSample (c, i, signal.getSample (c, (int) (((int64) (nextBlock / every) * samples + i) % len)));
+                fakeMs += (uint32) every;
+                p->processBlock (buf, m);
+                nextBlock += every;
+            }
+            v.tick (t);
+            if (t > 5000.0)
+            {
+                least = jmin (least, v.fan.getFade());
+                lit = lit && v.correlation.isLit();
+                known = known && v.loudness.getText() != "-";
+            }
+        }
+        check1 ("U39 one block of " + String (samples) + " samples every " + String (every, 0) + " ms: the fan's dots stay at " + String (100.0f * least, 0) + " %, the bar and LOUDNESS stay", least >= 0.999f && lit && known);
+        double gone = -1.0;
+        for (const double from = t; t < from + 6000.0 && gone < 0.0; t += 16.7)
+        {
+            v.tick (t);
+            if (v.fan.getWidthAfter() < 0.0f && ! v.correlation.isLit())
+                gone = t - from;
+        }
+        check1 ("U39 ... and when it stops, both have gone to rest " + String (gone, 0) + " ms later", gone > 0.0 && gone < 3200.0);
+        p->editorBeingDeleted (e.get());
+    }
+
+    // ================================================================ U40 wherever the mouse is on the panel, the hint bar says what is there
+    for (auto vw : { ViewId::Full, ViewId::Simple })
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        theme.setView (vw);
+        tickView (16.7);
+        {
+            Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
+            Graphics g (img);
+            drawFaceplate (g, pal(), panelLayout (vw));
+        }
+        int without = 0, looked = 0;
+        for (const auto& t : engraveLog())
+        {
+            if (t.group == "title")
+                continue;
+            ++looked;
+            const auto h = view->hintAt (t.ink.getCentre());
+            if (h == MainView::defaultHint() || h.isEmpty())
+            {
+                ++without;
+                say ("    no hint: '" + t.text + "' (" + t.group + ") at " + t.ink.getCentre().toString());
+            }
+        }
+        check1 (String ("U40 ") + viewName (vw) + ": every piece of lettering on the panel has a hint (" + String (looked) + ", without: " + String (without) + ")", without == 0 && looked > 20);
+        // the places by name: a caption's middle, a scale's numbers, a ring, a lamp, the ends of the bar
+        struct Place { String what; Point<float> at; String starts; };
+        std::vector<Place> places;
+        const auto& at = panelLayout (vw);
+        for (int k = 0; k <= kNumKnobs; ++k)
+        {
+            const auto& q = at.knobs[k];
+            if (! q.shown)
+                continue;
+            const auto nm = k < kNumKnobs ? knobSpec (k).caption : String ("LOW MONO");
+            places.push_back ({ nm + "'s caption", q.name.getCentre(), nm });
+            if (! q.words.isEmpty())
+                places.push_back ({ nm + "'s words", q.words.getCentre(), nm });
+            for (int i = 0; k < kNumKnobs && i < (int) knobSpec (k).labels.size(); ++i)
+                places.push_back ({ nm + "'s number " + knobSpec (k).labels[(size_t) i].second, knobLabelBox (q, k, i).getCentre(), nm });
+        }
+        for (float db : { -9.0f, -3.0f, 3.0f, 9.0f })
+            places.push_back ({ "the ring around ATTACK", polar (at.knobs[kAttackKnob].centre, geo::kRingR * at.knobs[kAttackKnob].size, knobAngle (kAttackKnob, db)), "ATTACK" });
+        places.push_back ({ "the lamp of IN", at.inLamp, "IN " });
+        places.push_back ({ "the word IN", at.inName.getCentre(), "IN " });
+        places.push_back ({ "the lamp OVER", at.over, "OVER" });
+        places.push_back ({ "the word OVER", at.overName.getCentre(), "OVER" });
+        places.push_back ({ "the word LOUDNESS", at.loudnessName.getCentre(), "LOUDNESS" });
+        for (const auto& b : at.barEnds)
+            places.push_back ({ "an end of the bar", b.getCentre(), ko (u8"좌우가 얼마나") });
+        if (! at.listenName.isEmpty())
+            places.push_back ({ "the word LISTEN", at.listenName.getCentre(), "LISTEN" });
+        int wrong = 0;
+        for (const auto& q : places)
+            if (const auto h = view->hintAt (q.at); ! h.startsWith (q.starts))
+            {
+                ++wrong;
+                say ("    " + q.what + ": " + h.substring (0, 40));
+            }
+        check1 (String ("U40 ") + viewName (vw) + ": the captions, numbers, words, rings and lamps have the hint of their control (" + String ((int) places.size()) + ", wrong: " + String (wrong) + ")", wrong == 0);
+        theme.setView (ViewId::Full);
+        tickView (16.7);
+    }
+
+    // ================================================================ U41 no window larger than the screen; the choice stays as it is
+    {
+        auto& theme = *SharedResourcePointer<ThemeManager>();
+        const auto wide = Rectangle<int> (0, 0, 10000, 10000);
+        struct Screen { int w, h; float chosen; int wantW, wantH; };
+        for (const auto& s : { Screen { 1366, 768, 2.0f, 1366, 683 }, Screen { 1366, 728, 1.25f, 1296, 648 }, Screen { 2560, 1400, 2.0f, 2400, 1200 }, Screen { 1024, 728, 1.0f, 1024, 512 },
+                               Screen { 1920, 1040, 1.5f, 1800, 900 }, Screen { 1920, 1040, 2.0f, 1920, 960 }, Screen { 1366, 768, 0.75f, 900, 450 } })
+        {
+            SensuAudioProcessorEditor::setWorkAreaForTesting ({ 0, 0, s.w, s.h });
+            theme.setScale (s.chosen == 1.0f ? 0.75f : 1.0f);
+            theme.setScale (s.chosen);
+            const auto r = ed->getLocalBounds();
+            check1 ("U41 on a screen with " + String (s.w) + " x " + String (s.h) + " free, " + String (roundToInt (100.0f * s.chosen)) + " % chosen: the window is " + String (r.getWidth()) + " x " + String (r.getHeight())
+                        + ", 80 px of the height are left for the host", std::abs (r.getWidth() - s.wantW) <= 1 && std::abs (r.getHeight() - s.wantH) <= 1 && r.getHeight() <= s.h - 80);
+            PopupMenu menu = view->createSettingsMenu();
+            String ticked;
+            for (PopupMenu::MenuItemIterator it (menu); it.next();)
+                if (it.getItem().isTicked && it.getItem().text.endsWith (" %"))
+                    ticked = it.getItem().text;
+            check1 ("U41 ... the choice stays " + ticked, theme.getScale() == s.chosen && ticked == String (roundToInt (100.0f * s.chosen)) + " %" && ThemeManager::loadSavedScale() == s.chosen);
+            const bool smaller = r.getWidth() < roundToInt (1200.0f * s.chosen) - 1;
+            check1 ("U41 ... the hint bar tells when the window is smaller than chosen", view->hintLabel.getText().contains (ko (u8"화면")) == smaller);
+        }
+        // a window opened on a small screen, and one opened later on a large one
+        theme.setScale (2.0f);
+        for (bool small : { true, false })
+        {
+            SensuAudioProcessorEditor::setWorkAreaForTesting (small ? Rectangle<int> (0, 0, 1366, 768) : Rectangle<int> (0, 0, 2560, 1440));
+            auto p = makeProc (block, nullptr);
+            std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
+            check1 (String ("U41 opened with 200 % saved on a ") + (small ? "small" : "large") + " screen: " + String (e->getWidth()) + " x " + String (e->getHeight()),
+                    small ? e->getWidth() <= 1366 && e->getHeight() <= 688 && e->getWidth() > 1200 : e->getWidth() == 2400 && e->getHeight() == 1200);
+            p->editorBeingDeleted (e.get());
+        }
+        SensuAudioProcessorEditor::setWorkAreaForTesting (wide);
+        theme.setScale (0.75f);
+        theme.setScale (1.0f);
+        tickView (5000.0);
     }
 
     // ================================================================ U14 again after all that, and the gestures balance

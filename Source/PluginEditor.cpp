@@ -1,12 +1,15 @@
 #include "PluginEditor.h"
 
+#include <optional>
+
 using namespace sensu;
 
 namespace
 {
     constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10, kMenuVersion = 99;
     constexpr double kOverHoldMs = 1500.0;        // OVER stays lit this long after the output reached 0 dBFS
-    constexpr double kStaleMs = 250.0;            // no new audio for this long: the displays go to rest
+    constexpr double kStaleMs = 250.0;            // no new audio for this long: the displays go to rest ...
+    constexpr double kLongestHoldMs = 2000.0;     // ... or up to this long, if it arrives in large parts
     constexpr double kSayMs = 4000.0;             // how long the answer to a click stays in the hint bar
 
     /** 2 -> "2", 0.05 -> "0.05", 1.5 -> "1.5" */
@@ -24,6 +27,29 @@ namespace
     juce::String signedNum (double v) { return (v > 0.0 ? "+" : "") + num (v); }
 
     juce::Rectangle<int> box (juce::Rectangle<float> r) { return r.toNearestInt(); }
+
+    constexpr float kHostBar = 80.0f;             // of the screen's free height: the title bar of the host's window, and its own bar
+    constexpr float kSmallestScale = 0.5f;
+    std::optional<juce::Rectangle<int>> testWorkArea;
+
+    /** The largest scale at which the window fits on the screen it is on (before it is on one: the one with the mouse). */
+    float largestScale (const juce::Component& window)
+    {
+        auto area = testWorkArea;
+        if (! area.has_value())
+        {
+            const auto& displays = juce::Desktop::getInstance().getDisplays();
+            const auto* d = window.isShowing() ? displays.getDisplayForRect (window.getScreenBounds())
+                                               : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+            if (d == nullptr)
+                d = displays.getPrimaryDisplay();
+            if (d == nullptr)
+                return kScales[std::size (kScales) - 1];
+            area = d->userArea;
+        }
+        return juce::jmax (kSmallestScale, juce::jmin ((float) area->getWidth() / (float) geo::kWidth,
+                                                       ((float) area->getHeight() - kHostBar) / (float) geo::kHeight));
+    }
 }
 
 //==============================================================================
@@ -103,21 +129,21 @@ MainView::MainView (SensuAudioProcessor& p) : proc (p)
     setHint (*knobs[kDriveKnob], ko (u8"DRIVE — 가운데에만 배음을 더하고 튀는 꼭대기를 둥글게 누릅니다 (0 ~ ") + num (kDriveMax)
                                      + ko (u8" %). 크기는 거의 그대로입니다 (더블클릭 = 0)"));
     setHint (*knobs[kOutputKnob], ko (u8"OUTPUT — 최종 출력 레벨 (") + num (kOutputMinDb) + " ~ " + signedNum (kOutputMaxDb)
-                                      + ko (u8" dB). 더블클릭 = 0 dB, Ctrl+드래그 = 미세 조절"));
+                                      + ko (u8" dB). 더블클릭 = 0 dB, Ctrl+드래그 (또는 Shift) = 미세 조절"));
     const auto typeHint = ko (u8" — 더블클릭해서 값을 직접 입력합니다 (Enter = 적용, Esc = 취소)");
     for (int k = 0; k < kNumKnobs; ++k)
         setHint (*wells[k], knobSpec (k).caption + typeHint);
     setHint (lowMonoWell(), "LOW MONO" + typeHint);
 
-    setHint (fan, ko (u8"부채가 펼쳐진 만큼이 지금 좌우 폭입니다. 점선은 들어온 소리의 폭, 점은 소리의 위치 (위 = 가운데, L·R = 한쪽 끝)"));
-    setHint (correlation, ko (u8"좌우가 얼마나 닮았는지 — 오른쪽 끝(+1) = 모노, 가운데(0) = 서로 다름. 빨간 쪽에 머물면 모노로 들을 때 소리가 얇아집니다"));
+    setHint (fan, ko (u8"부채가 펼쳐진 만큼이 지금 좌우 폭 (LISTEN과 상관없이). 점선 = 들어온 소리의 폭, 점 = 소리의 위치 (위 = 가운데, L·R = 한쪽 끝)"));
+    setHint (correlation, ko (u8"좌우가 얼마나 닮았는지 (LISTEN과 상관없이) — 오른쪽 끝(+1) = 모노, 가운데(0) = 다름. 빨간 쪽에 머물면 모노에서 얇아집니다"));
     setHint (loudness, ko (u8"LOUDNESS — 들어온 소리보다 얼마나 커졌는지 (OUTPUT 앞에서, 최근 10초). MATCH를 누르면 이만큼 되돌립니다"));
     setHint (matchButton, ko (u8"MATCH — OUTPUT을 맞춰 켜기 전과 같은 크기로 만듭니다. 커져서 좋게 들리는 착각 없이 비교할 수 있습니다"));
-    setHint (monoButton, ko (u8"MONO — 모노로 합친 소리를 들어 봅니다. 다시 누르면 스테레오. 내보낼 때와 프로젝트를 열 때는 늘 스테레오입니다"));
-    setHint (sideButton, ko (u8"SIDE — 좌우 성분만 들어 봅니다. 다시 누르면 스테레오. 내보낼 때와 프로젝트를 열 때는 늘 스테레오입니다"));
+    setHint (monoButton, ko (u8"MONO — 모노로 합친 소리를 들어 봅니다. 다시 누르면 스테레오. 실시간으로 내보낼 때는 꺼 두세요"));
+    setHint (sideButton, ko (u8"SIDE — 좌우 성분만 들어 봅니다. 다시 누르면 스테레오. 실시간으로 내보낼 때는 꺼 두세요"));
     setHint (*inLever, ko (u8"IN — 내리면 바이패스 (원음 그대로, 지연 보정됨)"));
     for (auto* c : std::initializer_list<juce::Component*> { &overLamp, &overWord })
-        setHint (*c, ko (u8"OVER — 출력이 0 dBFS에 닿으면 ") + num (kOverHoldMs / 1000.0) + ko (u8"초 동안 켜집니다"));
+        setHint (*c, ko (u8"OVER — 출력이 0 dBFS에 닿으면 ") + num (kOverHoldMs / 1000.0) + ko (u8"초 동안 켜집니다 (바이패스 중에도)"));
     setHint (aButton, ko (u8"A / B — 두 설정을 오가며 비교합니다. B는 처음 누를 때 A를 복사해 시작합니다"));
     setHint (bButton, ko (u8"A / B — 두 설정을 오가며 비교합니다. B는 처음 누를 때 A를 복사해 시작합니다"));
     setHint (undoButton, ko (u8"Undo — 방금 바꾼 것을 되돌립니다"));
@@ -255,7 +281,7 @@ void MainView::refreshButtons()
     const juce::String copyText = slot == 0 ? "Copy to B" : "Copy to A";
     if (copyButton.getButtonText() != copyText)
         copyButton.setButtonText (copyText);
-    setHint (copyButton, copyText + ko (u8" — 지금 설정을 ") + (slot == 0 ? "B" : "A") + ko (u8"에 그대로 복사합니다"));
+    setHint (copyButton, copyText + ko (u8" — 지금 설정을 ") + (slot == 0 ? "B" : "A") + ko (u8"에 그대로 복사합니다 (Undo로 되돌릴 수 있습니다)"));
 
     const int listen = juce::roundToInt (proc.apvts.getRawParameterValue (pid::listen)->load());
     monoButton.setToggleState (listen == 1, juce::dontSendNotification);
@@ -344,8 +370,22 @@ void MainView::match()
 void MainView::say (const juce::String& text)
 {
     said = text;
+    sayFromNextTick = lastTickMs <= 0.0;          // (a window that has just been made has not looked at the clock yet)
     sayUntilMs = lastTickMs + kSayMs;
     updateHint();
+}
+
+void MainView::scaleShown (float chosen, float used)
+{
+    auto percent = [] (float s) { return juce::String (juce::roundToInt (100.0f * s)) + " %"; };
+    if (used < chosen - 0.004f)
+        say (ko (u8"화면에 다 들어오지 않아 창을 ") + percent (used) + ko (u8"로 줄였습니다. 고른 배율(") + percent (chosen) + ko (u8")은 그대로 저장됩니다"));
+    else if (said.startsWith (ko (u8"화면에")))
+    {
+        sayFromNextTick = false;
+        sayUntilMs = -1.0e9;
+        updateHint();
+    }
 }
 
 //==============================================================================
@@ -409,15 +449,75 @@ juce::String MainView::hintFor (juce::Component* c) const
     return defaultHint();
 }
 
+juce::String MainView::hintAt (juce::Point<float> pos) const
+{
+    auto* c = const_cast<MainView*> (this)->getComponentAt (pos);
+    if (c != nullptr && c != this)
+        if (const auto h = hintFor (c); h != defaultHint())
+            return h;
+    return c != nullptr ? panelHint (pos) : defaultHint();
+}
+
+// What is on the panel itself (its lettering, the scales, the ring's track, the lamps) is drawn into one picture and has no
+// components of its own: it belongs to the control beside it.
+juce::String MainView::panelHint (juce::Point<float> pos) const
+{
+    const auto& at = panelLayout (shownView);
+    auto in = [&pos] (const juce::Rectangle<float>& r) { return ! r.isEmpty() && r.expanded (4.0f).contains (pos); };
+    auto of = [this] (const juce::Component& c) { return hintFor (const_cast<juce::Component*> (&c)); };
+
+    // a knob: its scale with the numbers around it, its well, its name and its words (where two reach into each other, the nearer one)
+    int nearest = -1;
+    float least = 1.0e9f;
+    for (int k = 0; k <= kNumKnobs; ++k)
+    {
+        const auto& q = at.knobs[k];
+        if (! q.shown)
+            continue;
+        const float d = q.centre.getDistanceFrom (pos), reach = (k < kNumKnobs && knobSpec (k).big ? 100.0f : 62.0f) * q.size;
+        if (d < least && (d <= reach || in (q.well) || in (q.name) || in (q.words)))
+        {
+            nearest = k;
+            least = d;
+        }
+    }
+    if (nearest >= 0)
+        return of (nearest < kNumKnobs ? static_cast<const juce::Component&> (*knobs[nearest]) : *lowMono);
+
+    if (in (at.fan.window))                                                                              return of (fan);
+    if (in (at.correlation.expanded (0.0f, 6.0f)) || in (at.barEnds[0]) || in (at.barEnds[1]))           return of (correlation);
+    if (in (at.loudness) || in (at.loudnessName) || in (at.loudnessWords))                               return of (loudness);
+    if (in (at.match) || in (at.matchWords))                                                             return of (matchButton);
+    if (in (at.overName) || in (at.overWords) || pos.getDistanceFrom (at.over) <= 2.3f * at.overLampR)   return of (overLamp);
+    if (in (at.inName) || in (at.inWords))                                                               return of (*inLever);
+    if (in (at.listenName))
+        return isIdle (&monoButton) ? of (monoButton)
+                                    : ko (u8"LISTEN — 모노로 합친 소리(MONO)나 좌우 성분(SIDE)만 들어 봅니다. 실시간으로 내보낼 때는 꺼 두세요");
+    if (! at.simple() && pos.y >= geo::kTitleY - 4.0f && pos.y <= geo::kTitleY + geo::kTitleH + 4.0f)
+    {
+        if (pos.x >= geo::kLeft && pos.x < geo::kGrooveL)
+            return ko (u8"SIDES — 이쪽 조절들은 좌우 성분을 다룹니다 (WIDTH, SPACE, SHUFFLE, LOW MONO). 가운데 소리는 그대로입니다");
+        if (pos.x > geo::kGrooveR && pos.x <= geo::kRight)
+            return ko (u8"CENTER — 이쪽 조절들은 가운데에서 나는 소리를 다룹니다 (ATTACK, LENGTH, FOCUS, DRIVE)");
+    }
+    return defaultHint();
+}
+
 void MainView::updateHint()
 {
-    if (lastTickMs < sayUntilMs)
+    if (sayFromNextTick || lastTickMs < sayUntilMs)
     {
         hintLabel.setText (said, juce::dontSendNotification);
         return;
     }
-    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-    hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr), juce::dontSendNotification);
+    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+    auto* under = mouse.getComponentUnderMouse();
+    juce::String text = defaultHint();
+    if (under != nullptr && under != this && isParentOf (under))
+        text = hintFor (under);
+    if (under != nullptr && text == defaultHint() && (under == this || isParentOf (under)))
+        text = hintAt (getLocalPoint (nullptr, mouse.getScreenPosition()));
+    hintLabel.setText (text, juce::dontSendNotification);
 }
 
 void MainView::timerCallback()
@@ -433,10 +533,21 @@ void MainView::tick (double now)
     const bool fresh = blocks != lastBlocks;
     lastBlocks = blocks;
     if (fresh)
+    {
+        // it may arrive in large parts (a large buffer, a render that runs ahead): the displays hold one and a half times as
+        // long as the pauses between the last parts were
+        const double pause = now - lastFreshMs;
+        holdMs = pause < kLongestHoldMs ? juce::jlimit (kStaleMs, kLongestHoldMs, juce::jmax (1.5 * pause, 0.9 * holdMs)) : kStaleMs;
         lastFreshMs = now;
-    const bool stale = now - lastFreshMs >= kStaleMs;
+    }
+    const bool stale = now - lastFreshMs >= holdMs;
     const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
     lastTickMs = now;
+    if (sayFromNextTick)
+    {
+        sayUntilMs = now + kSayMs;
+        sayFromNextTick = false;
+    }
 
     const bool bypassed = ! inLever->isUp();
     fan.setBypassed (bypassed);
@@ -454,13 +565,13 @@ void MainView::tick (double now)
         fan.setSilent();
         correlation.setSilent();
     }
-    if (fresh || loudness.getText().isEmpty())
     {
+        // (looked at every time: a control moved while the host is stopped makes the number another sound's)
         double db = 0.0, seconds = 0.0;
-        const bool known = proc.getEngine().loudnessChange (db, seconds) && seconds > 0.25;
+        const bool known = proc.loudnessChange (db, seconds) && seconds > 0.25;
         loudness.setText (known ? signedDbText ((float) db) : juce::String ("-"));
     }
-    overLamp.setTarget (! bypassed && now < overUntilMs ? 1.0f : 0.0f);
+    overLamp.setTarget (now < overUntilMs ? 1.0f : 0.0f);         // (bypassed as well: it is about what goes out)
     overLamp.tick (dt);
     overWord.setBrightness (overLamp.getBrightness());
     attackRing.tick (dt);
@@ -517,12 +628,16 @@ SensuAudioProcessorEditor::~SensuAudioProcessorEditor()
     setLookAndFeel (nullptr);
 }
 
-void SensuAudioProcessorEditor::applyScale (float s)
+void SensuAudioProcessorEditor::setWorkAreaForTesting (juce::Rectangle<int> area) { testWorkArea = area; }
+
+void SensuAudioProcessorEditor::applyScale (float chosen)
 {
-    scale = juce::jlimit (0.75f, 2.0f, s);
+    chosen = juce::jlimit (kScales[0], kScales[std::size (kScales) - 1], chosen);
+    scale = juce::jmin (chosen, largestScale (*this));
     view.setTransform (juce::AffineTransform::scale (scale));
     setSize (juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale));
     view.setBounds (0, 0, geo::kWidth, geo::kHeight);
+    view.scaleShown (chosen, scale);
 }
 
 void SensuAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().plateBottom); }
