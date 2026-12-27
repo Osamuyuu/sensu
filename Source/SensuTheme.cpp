@@ -210,43 +210,42 @@ void ThemeManager::setSettingsFileForTesting (const juce::File& f)
     settingsFileOverride() = f;
 }
 
-ThemeId ThemeManager::loadSaved()
+std::optional<ThemeManager::Saved> ThemeManager::read()
 {
     const auto file = getSettingsFile();
+    Saved s;
     if (! file.existsAsFile())
-        return ThemeId::Sakura;
-    juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
-}
-
-float ThemeManager::loadSavedScale()
-{
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return 1.0f;
-    juce::PropertiesFile props (file, settingsOptions());
-    const float s = (float) props.getDoubleValue ("scale", 1.0);
+        return s;
+    const juce::PropertiesFile props (file, settingsOptions());
+    if (! props.isValidFile())
+        return std::nullopt;
+    for (auto t : { ThemeId::Sakura, ThemeId::Dark })
+        if (props.getValue ("theme") == themeName (t))
+            s.theme = t;
+    for (auto v : { ViewId::Simple, ViewId::Full })
+        if (props.getValue ("view") == viewName (v))
+            s.view = v;
+    const double saved = props.getDoubleValue ("scale", 0.0);
     for (float k : kScales)
-        if (std::abs (s - k) < 0.01f)
-            return k;
-    return 1.0f;      // anything else (a damaged file) is 100 %
+        if (std::abs (saved - (double) k) < 0.01)         // (false for a "nan")
+            s.scale = k;
+    return s;
 }
 
-ViewId ThemeManager::loadSavedView()
-{
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return ViewId::Simple;
-    juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
-}
+ThemeId ThemeManager::loadSaved()       { return read().value_or (Saved()).theme.value_or (ThemeId::Sakura); }
+float ThemeManager::loadSavedScale()    { return read().value_or (Saved()).scale.value_or (1.0f); }
+ViewId ThemeManager::loadSavedView()    { return read().value_or (Saved()).view.value_or (ViewId::Simple); }
 
 ThemeManager::ThemeManager()
 {
-    gTheme = (int) loadSaved();
-    gView = (int) loadSavedView();
-    scale = loadSavedScale();
+    const auto saved = read();
+    const auto s = saved.value_or (Saved());
+    gTheme = (int) s.theme.value_or (ThemeId::Sakura);
+    gView = (int) s.view.value_or (ViewId::Simple);
+    scale = s.scale.value_or (1.0f);
     noteFile();
+    if (! saved.has_value())
+        fileSize = -2;              // not read yet: the next look tries again (syncWithFile)
 }
 
 void ThemeManager::noteFile()
@@ -264,19 +263,20 @@ void ThemeManager::syncWithFile()
     if (t == fileTime && size == fileSize)
         return;
     // gone, locked by another program, half written, damaged: it says nothing just now. The windows stay as they are, and
-    // the next look tries again
-    if (size < 0 || ! juce::PropertiesFile (file, settingsOptions()).isValidFile())
+    // the next look tries again. (Read once: a second reading could find it locked, and take the defaults for a choice)
+    const auto read = size < 0 ? std::nullopt : ThemeManager::read();
+    if (! read.has_value())
         return;
     fileTime = t;
     fileSize = size;
-    const auto saved = loadSaved();
-    const auto savedScale = loadSavedScale();
-    const auto savedView = loadSavedView();
-    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f || savedView != currentView())
+    const auto newTheme = read->theme.value_or (currentTheme());
+    const auto newScale = read->scale.value_or (scale);
+    const auto newView = read->view.value_or (currentView());
+    if (newTheme != currentTheme() || std::abs (newScale - scale) > 1.0e-4f || newView != currentView())
     {
-        gTheme = (int) saved;
-        gView = (int) savedView;
-        scale = savedScale;
+        gTheme = (int) newTheme;
+        gView = (int) newView;
+        scale = newScale;
         sendSynchronousChangeMessage();
     }
 }

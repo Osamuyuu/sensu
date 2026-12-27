@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace sensu
@@ -72,6 +74,15 @@ public:
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    /** What the settings file says; what it does not say, or what is no choice (a scale of "nan"), is left open. */
+    struct Saved
+    {
+        std::optional<ThemeId> theme;
+        std::optional<float> scale;
+        std::optional<ViewId> view;
+    };
+    /** Read in one go; nothing at all: the file is there but cannot be read just now (locked, half written, damaged). */
+    static std::optional<Saved> read();
     void save (const juce::String& key, const juce::var& value);
     void noteFile();
     float scale = 1.0f;
