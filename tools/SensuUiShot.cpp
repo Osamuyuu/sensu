@@ -2910,6 +2910,34 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         pressAll ({ &view->monoButton, &view->sideButton, &view->matchButton, &view->aButton, &view->bButton, &view->copyButton, &view->simpleButton, &view->fullButton, &view->gearButton });
         view->gearButton.onClick = openMenu;
         check1 ("U36 " + with + " button on the buttons: pressed " + String (press) + which + " (with the left one all " + String (pressLeft) + ")", press == 0 && pressLeft == 10 && menus == 0);
+        // JUCE's buttons go down with every move while a button of the mouse is held (which only a real mouse over them shows), so
+        // what counts is what they get to hear
+        struct Hearing : public Button
+        {
+            explicit Hearing (const String& n) : Button (n) {}
+            void paintButton (Graphics&, bool, bool) override {}
+            void mouseDown (const MouseEvent&) override { heard << "down "; }
+            void mouseDrag (const MouseEvent&) override { heard << "move "; }
+            void mouseUp (const MouseEvent&) override   { heard << "up "; }
+            String heard;
+        };
+        static_assert (std::is_base_of_v<LeftButtonOnly<TextButton>, PanelButton> && std::is_base_of_v<LeftButtonOnly<Button>, ListenMark>
+                       && std::is_base_of_v<LeftButtonOnly<Button>, GearButton>);
+        LeftButtonOnly<Hearing> one ("one");
+        one.setBounds (0, 0, 60, 30);
+        auto unsteady = [&] (ModifierKeys down, ModifierKeys then)
+        {
+            one.heard.clear();
+            Component& c = one;
+            const auto a = centreOf (one);
+            c.mouseDown (mk (c, a, a, 1, false, down));
+            c.mouseDrag (mk (c, a + Point<float> (1.0f, 0.0f), a, 1, true, then));
+            c.mouseUp (mk (c, a + Point<float> (1.0f, 0.0f), a, 1, true, then));
+            return one.heard.trim();
+        };
+        checkText ("U36 " + with + " click by a hand that moves by a pixel: the button hears", unsteady (mods, mods), "");
+        checkText ("U36 ... the left one", unsteady (left, left), "down move up");
+        checkText ("U36 ... the left one, and the " + with + " one as well before it is let go", unsteady (left, mods), "down move up");
     }
 
     // ================================================================ U37 a pause of 0.7 s ends a run of wheel steps: two runs, two undo steps

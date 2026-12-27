@@ -299,29 +299,46 @@ private:
     bool silent = true;
 };
 
-/** A button of the window: JUCE's own ones answer to the right and the middle button of the mouse as well. */
-class PanelButton : public juce::TextButton
+/** A button that only the left button of the mouse presses. JUCE's own ones answer to the right and the middle one as well, and not
+    to the press alone: every move with a button held pushes them down, and a hand is never quite still. */
+template <class ButtonType>
+class LeftButtonOnly : public ButtonType
 {
 public:
-    explicit PanelButton (const juce::String& name) : juce::TextButton (name) {}
-    void mouseDown (const juce::MouseEvent& e) override { if (isPrimaryClick (e)) juce::TextButton::mouseDown (e); }
+    explicit LeftButtonOnly (const juce::String& name) : ButtonType (name) {}
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        ignoring = ! isPrimaryClick (e);
+        if (! ignoring)
+            ButtonType::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! ignoring) ButtonType::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override   { if (! ignoring) ButtonType::mouseUp (e); }
+
+private:
+    bool ignoring = false;
+};
+
+/** A button of the window. */
+class PanelButton : public LeftButtonOnly<juce::TextButton>
+{
+public:
+    explicit PanelButton (const juce::String& name) : LeftButtonOnly<juce::TextButton> (name) {}
 };
 
 /** Simple: LISTEN is on (one hears MONO or SIDE only). Says so in the header; a click goes back to stereo. */
-class ListenMark : public juce::Button
+class ListenMark : public LeftButtonOnly<juce::Button>
 {
 public:
-    ListenMark() : juce::Button ("Listen") {}
-    void mouseDown (const juce::MouseEvent& e) override { if (isPrimaryClick (e)) juce::Button::mouseDown (e); }
+    ListenMark() : LeftButtonOnly<juce::Button> ("Listen") {}
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
 /** Settings (gear) button: theme and UI scale. */
-class GearButton : public juce::Button
+class GearButton : public LeftButtonOnly<juce::Button>
 {
 public:
-    GearButton() : juce::Button ("Settings") {}
-    void mouseDown (const juce::MouseEvent& e) override { if (isPrimaryClick (e)) juce::Button::mouseDown (e); }
+    GearButton() : LeftButtonOnly<juce::Button> ("Settings") {}
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
