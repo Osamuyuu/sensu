@@ -13,6 +13,11 @@ namespace sensu
 void redraw (juce::Component&);
 int getRedrawCount() noexcept;
 
+/** The left button (or a touch). A right or a middle click changes nothing in this window. */
+inline bool isPrimaryClick (const juce::MouseEvent& e) noexcept { return ! e.mods.isPopupMenu() && ! e.mods.isMiddleButtonDown(); }
+/** A pause as long as this ends a run of wheel messages: the parts of a notch that were left over do not count any more. */
+constexpr juce::int64 kWheelPauseMs = 700;
+
 //==============================================================================
 /** LOW MONO: a knob with detents. Click a number or a dot = that position; drag up or right = more (one position per
     few pixels); wheel = one position per notch (the parts of a notch a touchpad or a fine wheel sends add up);
@@ -62,14 +67,15 @@ private:
     float shownDeg = 0.0f, speedDegPerS = 0.0f;
     bool animate = true, moved = false, gestureOpen = false;
     float wheelSum = 0.0f;                // trackpad (macOS)
-    int wheelUnits = 0;                   // Windows: messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
+    int wheelUnits = 0;                   // messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
     juce::int64 lastWheelMs = 0;
+    bool ignoring = false;                // pressed with another button than the left one
     juce::ParameterAttachment attachment;
 };
 
 //==============================================================================
-/** The other knobs: a cap that turns 270 degrees. Drag, wheel, Ctrl / Cmd + drag = fine, double-click = the default.
-    The scale is engraved on the panel. */
+/** The other knobs: a cap that turns 270 degrees. Drag, wheel (the parts of a notch a touchpad or a fine wheel sends add
+    up), Ctrl / Cmd / Shift + drag = fine, double-click = the default. The scale is engraved on the panel. */
 class Knob : public juce::Slider
 {
 public:
@@ -83,7 +89,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
-    static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd + drag: a tenth of the movement
+    static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd / Shift + drag: a tenth of the movement
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
     void setPlace (const KnobPlace&);
@@ -95,8 +101,12 @@ private:
     int knob = 0;
     float radius = 28.0f;
     bool dragging = false, replaced = false;      // replaced: put at another place (the other view) in the middle of a drag
+    bool ignoring = false;                        // pressed with another button than the left one
     juce::Point<float> downPos, lastPos, fedPos;  // the mouse (at the press, last), and the position the slider is handed instead
     double downProportion = 0.0;                  // where the knob was at the press
+    double wheelPos = 0.0, wheelValue = 0.0;      // small wheel messages: where they have come to, 0 .. 1; the value they left
+    juce::int64 lastWheelMs = 0;
+    bool wheelUp = false;
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
 };
 
@@ -148,6 +158,7 @@ public:
     explicit Lever (juce::AudioProcessorValueTreeState&);
 
     void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent& e) override { ignoring = ! isPrimaryClick (e); }
     void mouseUp (const juce::MouseEvent&) override;
 
     bool isUp() const noexcept { return up; }
@@ -162,7 +173,7 @@ private:
     juce::RangedAudioParameter* param = nullptr;
     juce::Point<float> lever, lamp;             // on the panel
     float size = 1.0f;
-    bool up = true;
+    bool up = true, ignoring = false;
     juce::ParameterAttachment attachment;
 };
 
@@ -286,11 +297,20 @@ private:
     bool silent = true;
 };
 
+/** A button of the window: JUCE's own ones answer to the right and the middle button of the mouse as well. */
+class PanelButton : public juce::TextButton
+{
+public:
+    explicit PanelButton (const juce::String& name) : juce::TextButton (name) {}
+    void mouseDown (const juce::MouseEvent& e) override { if (isPrimaryClick (e)) juce::TextButton::mouseDown (e); }
+};
+
 /** Simple: LISTEN is on (one hears MONO or SIDE only). Says so in the header; a click goes back to stereo. */
 class ListenMark : public juce::Button
 {
 public:
     ListenMark() : juce::Button ("Listen") {}
+    void mouseDown (const juce::MouseEvent& e) override { if (isPrimaryClick (e)) juce::Button::mouseDown (e); }
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
@@ -299,6 +319,7 @@ class GearButton : public juce::Button
 {
 public:
     GearButton() : juce::Button ("Settings") {}
+    void mouseDown (const juce::MouseEvent& e) override { if (isPrimaryClick (e)) juce::Button::mouseDown (e); }
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
