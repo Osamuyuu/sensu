@@ -2841,6 +2841,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             for (int k = 0; k < kNumKnobs; ++k)
                 proc->apvts.getParameter (knobSpec (k).paramID)->setValueNotifyingHost (0.3f);
             setP (pid::lowMono, 1.0f);
+            setP (pid::bypass, 0.0f);
         };
         start();
         auto values = [&]
@@ -3180,29 +3181,32 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     // ================================================================ U43 the middle of a capital letter is the middle of the line (on a Mac)
     for (bool bold : { false, true })
     {
-        // where the middle of an "H" lies in a box of 100 x 100, above (-) or below the box's own, in the size of the letters' square
+        // where the middle of an "H" lies in a box, above (-) or below the box's own, in the size of the letters' square. (Large:
+        // the renderer puts a line on whole pixels)
+        static constexpr int kBox = 400;
+        static constexpr float kSize = 320.0f;
         auto middle = [] (const Font& font)
         {
-            Image img (SoftwareImageType().create (Image::RGB, 100, 100, true));
+            Image img (SoftwareImageType().create (Image::RGB, kBox, kBox, true));
             {
                 Graphics g (img);
                 g.setColour (Colours::white);
                 g.setFont (font);
-                g.drawText ("H", Rectangle<int> (0, 0, 100, 100), Justification::centred, false);
+                g.drawText ("H", Rectangle<int> (0, 0, kBox, kBox), Justification::centred, false);
             }
             const Image::BitmapData d (img, Image::BitmapData::readOnly);
-            int top = 100, bottom = 0;
-            for (int y = 0; y < 100; ++y)
-                for (int x = 0; x < 100; ++x)
+            int top = kBox, bottom = 0;
+            for (int y = 0; y < kBox; ++y)
+                for (int x = 0; x < kBox; ++x)
                     if (d.getPixelColour (x, y).getRed() > 128)
                     {
                         top = jmin (top, y);
                         bottom = jmax (bottom, y + 1);
                     }
-            return (0.5f * (float) (top + bottom) - 50.0f) / font.getHeightInPoints();
+            return 0.5f * (float) (top + bottom - kBox) / font.getHeightInPoints();
         };
-        const auto options = FontOptions (uiTypefaceName(), 80.0f, bold ? Font::bold : Font::plain);
-        const Font plain (options), centred (centredOnCapitals (options)), used (uiFont (80.0f, bold));
+        const auto options = FontOptions (uiTypefaceName(), kSize, bold ? Font::bold : Font::plain);
+        const Font plain (options), centred (centredOnCapitals (options)), used (uiFont (kSize, bold));
         const String label = String ("U43 ") + (bold ? "bold" : "plain");
         check (label + ": the middle of a capital letter against the middle of its line, centred (font sizes; as it comes: " + String (middle (plain), 3) + ")", middle (centred), 0.0f, 0.012f);
         check (label + " ... and the letters stay as large as they are", centred.getHeightInPoints(), plain.getHeightInPoints(), 0.01f);
