@@ -3289,6 +3289,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         const String label = String ("U43 ") + (bold ? "bold" : "plain");
         check (label + ": the middle of a capital letter against the middle of its line, centred (font sizes; as it comes: " + String (middle (plain), 3) + ")", middle (centred), 0.0f, 0.012f);
         check (label + " ... and the letters stay as large as they are", centred.getHeightInPoints(), plain.getHeightInPoints(), 0.01f);
+        // letters that stand above the baseline, as those of the Mac's font do, have their middle that much higher, and come down as far
+        check (label + " ... taken for standing 0.04 above the baseline they are brought down by 0.04", middle (Font (centredOnCapitals (options, 0.04f))), 0.04f, 0.006f);
        #if JUCE_MAC
         check (label + " ... the window's font on a Mac", middle (used), 0.0f, 0.012f);
        #else

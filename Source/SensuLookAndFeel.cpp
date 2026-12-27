@@ -13,17 +13,18 @@ namespace
 void setFontStretchForTesting (float stretch) { gStretch = stretch; }
 float getFontStretch() noexcept { return gStretch; }
 
-juce::FontOptions centredOnCapitals (const juce::FontOptions& options)
+juce::FontOptions centredOnCapitals (const juce::FontOptions& options, float lifted)
 {
     const juce::Font f (options.withHeight (100.0f));
     juce::GlyphArrangement letter;
     letter.addLineOfText (f, "H", 0.0f, 0.0f);
     juce::Path outline;
     letter.createPath (outline);
-    // (all in the size of the letters' square; ascent + descent stays, or the letters would change their size)
-    const float square = f.getHeightInPoints(), capital = -outline.getBounds().getY() / square;
+    // (all in the size of the letters' square; ascent + descent stays, or the letters would change their size. The middle of the
+    //  letter as it is drawn, over the baseline: the capitals of Apple SD Gothic Neo do not stand on it, but a little above)
+    const float square = f.getHeightInPoints(), middle = lifted - outline.getBounds().getCentreY() / square;
     const float line = (f.getAscentInPoints() + f.getDescentInPoints()) / square;
-    return options.withAscentOverride (0.5f * (line + capital)).withDescentOverride (0.5f * (line - capital));
+    return options.withAscentOverride (0.5f * line + middle).withDescentOverride (0.5f * line - middle);
 }
 
 juce::Font uiFont (float height, bool bold)
