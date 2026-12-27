@@ -390,7 +390,8 @@ void Knob::mouseDoubleClick (const juce::MouseEvent& e)
 // A notch of the wheel turns the knob as juce::Slider does: 3.5 % of the way. A touchpad, a trackpad or a fine wheel sends
 // many small messages instead, and the slider would go at least one step of the value for each: a swipe of a hand's width
 // ran to the end stop, or, where a message is worth less than half a step, did not move at all. They add up here, and the
-// knob is always where one notch of as many parts would have put it.
+// knob is always where one notch of as many parts would have put it. Only a Mac's mouse has small messages that are whole
+// notches, those of a wheel turned slowly: each of them is one step of the value at least.
 void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     const auto w = upright (e, wheel);
@@ -404,15 +405,30 @@ void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDeta
         if (onEdited) onEdited();
         return;
     }
-    if (delta == 0.0)
-        return;
+    const bool notch = macWheel && ! w.isSmooth;
     const auto now = e.eventTime.toMilliseconds();
+    if (delta == 0.0 || (notch && now == lastWheelMs))                // (sometimes one is delivered twice: juce::Slider knows that, too)
+        return;
     if (now - lastWheelMs > kWheelPauseMs || getValue() != wheelValue || (delta > 0.0) != wheelUp)       // a new scroll, turned back, or moved in between
         wheelPos = valueToProportionOfLength (getValue());
     lastWheelMs = now;
     wheelUp = delta > 0.0;
     wheelPos = juce::jlimit (0.0, 1.0, wheelPos + 0.15 * delta);
-    const double v = snapValue (proportionOfLengthToValue (wheelPos), notDragging);
+    double v = snapValue (proportionOfLengthToValue (wheelPos), notDragging);
+    if (notch)
+    {
+        const auto range = getNormalisableRange();
+        const double from = getValue(), at = valueToProportionOfLength (from);
+        auto same = [&] { return std::abs (v - from) < 1.0e-3; };      // (the finest step is 0.01; the parameter keeps a float)
+        v = range.snapToLegalValue (v);
+        if (same())
+        {
+            // the first of these distances that reaches half a step lies under a whole one: it is one step, not two
+            for (double way = 1.0e-4; way < 1.0 && same(); way *= 2.0)
+                v = range.snapToLegalValue (proportionOfLengthToValue (juce::jlimit (0.0, 1.0, at + (wheelUp ? way : -way))));
+            wheelPos = valueToProportionOfLength (v);
+        }
+    }
     if (std::abs (v - getValue()) > 1.0e-9)
     {
         {

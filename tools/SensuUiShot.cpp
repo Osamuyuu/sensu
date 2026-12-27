@@ -2679,7 +2679,12 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     }
 
     // ================================================================ U31 a fine wheel or a touchpad: the parts of a notch add up to a notch
+    // (the wheels of both systems: a Mac marks such parts as smooth)
+    const bool ownWheel = Knob::macWheel;
+    for (const bool mac : { false, true })
     {
+        Knob::macWheel = mac;
+        const String whose = mac ? "U31 a Mac's wheel, " : "U31 ";
         for (int k = 0; k < kNumKnobs; ++k)
         {
             auto& kn = *view->knobs[k];
@@ -2695,13 +2700,33 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     clock += 2000;
                     param (id)->setValueNotifyingHost (0.4f);
                     for (int j = 0; j < parts; ++j)
-                        wheelRaw (kn, way * 0.5f * (120.0f / (float) parts) / 256.0f);
+                        wheelRaw (kn, way * 0.5f * (120.0f / (float) parts) / 256.0f, mac && parts > 1);
                     ends[i++] = get (id);
                 }
                 const float moved = std::abs (ends[0] - param (id)->convertFrom0to1 (0.4f)), tol = jmax (1.01f * interval, 0.002f * std::abs (ends[0]));
-                check1 ("U31 " + knobSpec (k).caption + (way > 0.0f ? " up" : " down") + ": a notch in one, 3, 40 or 120 messages ends at " + String (ends[0], 2) + ", "
+                check1 (whose + knobSpec (k).caption + (way > 0.0f ? " up" : " down") + ": a notch in one, 3, 40 or 120 messages ends at " + String (ends[0], 2) + ", "
                             + String (ends[1], 2) + ", " + String (ends[2], 2) + ", " + String (ends[3], 2),
                         moved > 0.0f && std::abs (ends[1] - ends[0]) <= tol && std::abs (ends[2] - ends[0]) <= tol && std::abs (ends[3] - ends[0]) <= tol);
+                if (mac)
+                {
+                    // a mouse's wheel turned slowly sends less than a step of the value for a notch there: a step it is all the same,
+                    // one and not two (OUTPUT has finer steps than the others: the message is worth one and a half of them)
+                    fakeMs += 1000;
+                    clock += 2000;
+                    param (id)->setValueNotifyingHost (0.4f);
+                    const float from = get (id);
+                    const float step = id == pid::shuffle || id == pid::focus ? 1.0f : id == pid::output ? 0.01f : 0.1f, most = id == pid::output ? 2.0f : 1.0f;
+                    int moves = 0;
+                    for (int j = 0; j < 10; ++j)
+                    {
+                        const float before = get (id);
+                        wheelRaw (kn, way * 1.0f / 256.0f);
+                        const float steps = (get (id) - before) * way / step;
+                        moves += steps > 0.9f && steps < most + 0.1f ? 1 : 0;
+                    }
+                    check1 (whose + knobSpec (k).caption + (way > 0.0f ? " up" : " down") + ", turned slowly: " + String (moves) + " of ten notches are a step, " + String (from, 2)
+                                + " -> " + String (get (id), 2), moves == 10);
+                }
             }
         }
         // a slow swipe is one step of the history
@@ -2712,14 +2737,16 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         const int steps = proc->getHistorySizeForTesting();
         for (int j = 0; j < 100; ++j)
         {
-            wheelRaw (kn, 0.5f * 6.0f / 256.0f);
+            wheelRaw (kn, 0.5f * 6.0f / 256.0f, mac);
             fakeMs += 10;
         }
         const float to = get (pid::width);
-        check1 ("U31 WIDTH swiped five notches in a second: " + String (from, 1) + " -> " + String (to, 1) + ", one undo step", to > from + 1.0f && proc->getHistorySizeForTesting() - steps == 1);
+        check1 (whose + "WIDTH swiped five notches in a second: " + String (from, 1) + " -> " + String (to, 1) + ", one undo step",
+                to > from + 1.0f && to < from + 5.0f && proc->getHistorySizeForTesting() - steps == 1);
         proc->undo();
-        check ("U31 ... Undo: back", get (pid::width), from, 1.0e-4f);
+        check (whose + "... Undo: back", get (pid::width), from, 1.0e-4f);
     }
+    Knob::macWheel = ownWheel;
 
     // ================================================================ U32 OVER is about what goes out, bypassed or not
     {

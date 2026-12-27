@@ -93,6 +93,13 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd / Shift + drag: a tenth of the movement
+    // Whose wheel it is (the UI test tries both). Windows gives a notch as 120 units, and less for a part of one. A Mac marks what
+    // a trackpad sends as smooth; a mouse's notch it gives by how fast the wheel is turned, down to a sixtieth of Windows' one
+   #if JUCE_MAC
+    static inline bool macWheel = true;
+   #else
+    static inline bool macWheel = false;
+   #endif
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
     void setPlace (const KnobPlace&);
