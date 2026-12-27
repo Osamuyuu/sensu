@@ -40,12 +40,12 @@ namespace
         {
             const auto& displays = juce::Desktop::getInstance().getDisplays();
             const auto* d = window.isShowing() ? displays.getDisplayForRect (window.getScreenBounds())
-                                               : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+                                               : displays.getDisplayForPoint (juce::Desktop::getMousePosition().toFloat());
             if (d == nullptr)
                 d = displays.getPrimaryDisplay();
             if (d == nullptr)
                 return kScales[std::size (kScales) - 1];
-            area = d->userArea;
+            area = d->userBounds.toNearestInt();
         }
         return juce::jmax (kSmallestScale, juce::jmin ((float) area->getWidth() / (float) geo::kWidth,
                                                        ((float) area->getHeight() - kHostBar) / (float) geo::kHeight));
