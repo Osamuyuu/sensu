@@ -35,6 +35,14 @@ namespace
 
     /** A share of the way to a value, for a time constant. */
     float towards (float from, float to, float dt, float tau) { return from + (1.0f - std::exp (-dt / tau)) * (to - from); }
+
+    /** A wheel message as it was meant: while Shift is down a Mac tells a turn up or down as one to the side. */
+    juce::MouseWheelDetails upright (const juce::MouseEvent& e, juce::MouseWheelDetails w) noexcept
+    {
+        if (w.deltaY == 0.0f && e.mods.isShiftDown())
+            std::swap (w.deltaX, w.deltaY);
+        return w;
+    }
 }
 
 void redraw (juce::Component& c)
@@ -237,8 +245,9 @@ void SteppedKnob::mouseDoubleClick (const juce::MouseEvent& e)
     if (onEdited) onEdited();
 }
 
-void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
+    const auto w = upright (e, wheel);
     if (w.deltaY == 0.0f || e.mods.isAnyMouseButtonDown())        // (a wheel turned in the middle of a drag: the drag goes on)
         return;
     const float delta = w.isReversed ? -w.deltaY : w.deltaY;
@@ -341,7 +350,7 @@ void Knob::mouseDown (const juce::MouseEvent& e)
 }
 
 // juce::Slider works the value out from the distance to where the mouse went down. It is handed a position that
-// follows the mouse, by a tenth of each movement while Ctrl (Cmd on a Mac) or Shift is down: pressing the key or letting it
+// follows the mouse, by a tenth of each movement while Ctrl, Cmd or Shift is down: pressing the key or letting it
 // go in the middle of a drag changes the speed from there on, and the knob never jumps. What a drag went past the end stop
 // is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
 void Knob::mouseDrag (const juce::MouseEvent& e)
@@ -351,7 +360,7 @@ void Knob::mouseDrag (const juce::MouseEvent& e)
     if (replaced)           // (the same mouse is at another position in it now: that is no movement)
         lastPos = e.position;
     replaced = false;
-    const bool fine = e.mods.isCommandDown() || e.mods.isShiftDown();
+    const bool fine = e.mods.isCtrlDown() || e.mods.isCommandDown() || e.mods.isShiftDown();
     if (fine)
     {
         const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
@@ -382,8 +391,9 @@ void Knob::mouseDoubleClick (const juce::MouseEvent& e)
 // many small messages instead, and the slider would go at least one step of the value for each: a swipe of a hand's width
 // ran to the end stop, or, where a message is worth less than half a step, did not move at all. They add up here, and the
 // knob is always where one notch of as many parts would have put it.
-void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
+    const auto w = upright (e, wheel);
     if (e.mods.isAnyMouseButtonDown())            // (turned in the middle of a drag: the drag goes on)
         return;
     // (JUCE hands on half of Windows' units / 256: 120 units are a notch)

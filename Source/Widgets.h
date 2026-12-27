@@ -13,8 +13,9 @@ namespace sensu
 void redraw (juce::Component&);
 int getRedrawCount() noexcept;
 
-/** The left button (or a touch). A right or a middle click changes nothing in this window. */
-inline bool isPrimaryClick (const juce::MouseEvent& e) noexcept { return ! e.mods.isPopupMenu() && ! e.mods.isMiddleButtonDown(); }
+/** The left button (or a touch). A right or a middle click changes nothing in this window. (Not isPopupMenu(): on a Mac that is true
+    for Ctrl with the left button too, and Ctrl is fine movement.) */
+inline bool isPrimaryClick (const juce::MouseEvent& e) noexcept { return ! e.mods.isRightButtonDown() && ! e.mods.isMiddleButtonDown(); }
 /** A pause as long as this ends a run of wheel messages: the parts of a notch that were left over do not count any more. */
 constexpr juce::int64 kWheelPauseMs = 700;
 

@@ -2781,9 +2781,9 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     {
         auto& kn = *view->knobs[k];
         const String id = knobSpec (k).paramID;
-        float moved[3];
+        float moved[4];
         int i = 0;
-        for (int key : { 0, (int) ModifierKeys::commandModifier, (int) ModifierKeys::shiftModifier })
+        for (int key : { 0, (int) ModifierKeys::commandModifier, (int) ModifierKeys::shiftModifier, (int) ModifierKeys::ctrlModifier })
         {
             param (id)->setValueNotifyingHost (0.3f);
             const float from = param (id)->getValue();
@@ -2796,8 +2796,32 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             moved[i++] = param (id)->getValue() - from;
             fakeMs += 1000;
         }
-        check1 ("U34 " + knobSpec (k).caption + " dragged 40 px: " + String (moved[0], 3) + ", with Ctrl / Cmd " + String (moved[1], 3) + ", with Shift " + String (moved[2], 3),
-                std::abs (moved[0] - 0.16f) < 0.007f && std::abs (moved[1] - 0.016f) < 0.007f && std::abs (moved[2] - 0.016f) < 0.007f);
+        check1 ("U34 " + knobSpec (k).caption + " dragged 40 px: " + String (moved[0], 3) + ", with Ctrl / Cmd " + String (moved[1], 3) + ", with Shift " + String (moved[2], 3)
+                    + ", with Ctrl on any system " + String (moved[3], 3),
+                std::abs (moved[0] - 0.16f) < 0.007f && std::abs (moved[1] - 0.016f) < 0.007f && std::abs (moved[2] - 0.016f) < 0.007f && std::abs (moved[3] - 0.016f) < 0.007f);
+    }
+    // a wheel turned up while Shift is down: a Mac tells it as a turn to the side
+    {
+        int wrong = 0;
+        String which;
+        for (int k = 0; k <= kNumKnobs; ++k)
+        {
+            auto& c = k < kNumKnobs ? static_cast<Component&> (*view->knobs[k]) : *view->lowMono;
+            const String id = k < kNumKnobs ? knobSpec (k).paramID : String (pid::lowMono), nm = k < kNumKnobs ? knobSpec (k).caption : String ("LOW MONO");
+            fakeMs += 1000;
+            param (id)->setValueNotifyingHost (k < kNumKnobs ? 0.4f : param (id)->convertTo0to1 (3.0f));
+            const float from = param (id)->getValue();
+            MouseWheelDetails w {};
+            w.deltaX = 120.0f / 512.0f;
+            const auto a = centreOf (c);
+            c.mouseWheelMove (mk (c, a, a, 0, false, ModifierKeys (ModifierKeys::shiftModifier)), w);
+            if (param (id)->getValue() <= from)
+            {
+                ++wrong;
+                which << " " << nm;
+            }
+        }
+        check1 ("U34 one notch up with Shift down, told as a turn to the side: knobs that did not go up: " + String (wrong) + which, wrong == 0);
     }
 
     // ================================================================ U35 the wheel during a drag does nothing
