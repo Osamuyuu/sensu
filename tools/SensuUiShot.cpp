@@ -2836,10 +2836,13 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         const ModifierKeys mods (button);
         const String with (button == ModifierKeys::rightButtonModifier ? "right" : "middle");
         fakeMs += 1000;
-        for (auto* p : proc->getParameters())
-            p->setValueNotifyingHost (p->getDefaultValue());
-        setP (pid::lowMono, 1.0f);
-        setP (pid::width, 4.0f);
+        auto start = [&]                  // none of the knobs at its default: a double-click would show
+        {
+            for (int k = 0; k < kNumKnobs; ++k)
+                proc->apvts.getParameter (knobSpec (k).paramID)->setValueNotifyingHost (0.3f);
+            setP (pid::lowMono, 1.0f);
+        };
+        start();
         auto values = [&]
         {
             std::vector<float> v;
@@ -2859,10 +2862,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             if (values() != before)
             {
                 ++moved;
-                for (auto* p : proc->getParameters())
-                    p->setValueNotifyingHost (p->getDefaultValue());
-                setP (pid::lowMono, 1.0f);
-                setP (pid::width, 4.0f);
+                start();
             }
         }
         check ("U36 " + with + " button on the knobs: dragged, clicked, double-clicked: knobs that moved", (float) moved, 0.0f, 0.0f);
@@ -3211,6 +3211,28 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
        #else
         check (label + " ... the window's font on Windows is the system's as it comes", used.getAscent(), plain.getAscent(), 0.0f);
        #endif
+    }
+
+    // ================================================================ U44 after a Copy the Undo button is lit at once, and takes the Copy back
+    {
+        auto p = makeProc (block, nullptr);
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
+        auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
+        v.useManualClockForTesting();
+        v.tick (1000.0);
+        v.bButton.onClick();
+        setRaw (*p, pid::width, 5.0f);
+        MemoryBlock project;
+        p->getStateInformation (project);
+        p->setStateInformation (project.getData(), (int) project.getSize());
+        v.tick (1100.0);
+        const bool before = v.undoButton.isEnabled();
+        v.copyButton.onClick();
+        check1 ("U44 a project is opened (Undo lit: " + String ((int) before) + "), Copy to A: Undo is lit at once", ! before && v.undoButton.isEnabled());
+        v.undoButton.onClick();
+        v.aButton.onClick();
+        check ("U44 ... Undo: A's WIDTH is its own again", p->apvts.getRawParameterValue (pid::width)->load(), 0.0f, 0.0f);
+        p->editorBeingDeleted (e.get());
     }
 
     // ================================================================ U14 again after all that, and the gestures balance
