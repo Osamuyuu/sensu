@@ -710,7 +710,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     GestureCounter gestures;
     for (auto* p : proc->getParameters())
         p->addListener (&gestures);
-    std::unique_ptr<AudioProcessorEditor> edOwner (proc->createEditorIfNeeded());
+    std::unique_ptr<AudioProcessorEditor> edOwner (proc->createEditorAndMakeActive());
     auto* ed = dynamic_cast<SensuAudioProcessorEditor*> (edOwner.get());
     auto* view = &ed->getView();
     view->useManualClockForTesting();
@@ -993,6 +993,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         h.add (ko (u8"MATCH — OUTPUT을 -12.0 dB로 맞췄습니다. IN을 내렸을 때와 같은 크기입니다"));
         return h;
     };
+   #if JUCE_MAC
+    constexpr float kWider = 1.0f;            // (this is the wider font)
+   #else
+    constexpr float kWider = 1.12f;           // room for the wider letters of a Mac's font
+   #endif
     {
         const float room = (float) view->hintLabel.getWidth();
         for (bool mac : { false, true })
@@ -1006,8 +1011,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 if (w > longest) { longest = w; longestText = t; }
             }
             check1 (String ("U2 hints (") + (mac ? "Mac" : "Windows") + " keys, " + String (hints.size()) + "): longest " + String (longest, 0) + " of "
-                        + String (room, 0) + " px (" + String (100.0f * longest / room, 1) + " %) <= 90 %", longest <= 0.9f * room);
-            if (longest > 0.9f * room)
+                        + String (room, 0) + " px (" + String (100.0f * longest / room, 1) + " %), letters " + String (kWider, 2) + " times as wide fit", kWider * longest <= room);
+            if (kWider * longest > room)
                 say ("    longest: " + longestText);
         }
     }
@@ -1269,7 +1274,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         auto pm = std::make_unique<SensuAudioProcessor>();
         pm->setPlayConfigDetails (1, 1, sr, block);
         pm->prepareToPlay (sr, block);
-        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorAndMakeActive());
         auto& vm = dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView();
         vm.useManualClockForTesting();
         vm.tick (1000.0);
@@ -1331,7 +1336,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (int k = 0; k < 60; ++k)
             play (1.0f);
         check1 ("U6 the output was over 0 dBFS before the window opened (" + String (po->outPeak.load(), 2) + ")", po->outPeak.load() > 1.0f);
-        std::unique_ptr<AudioProcessorEditor> eo (po->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> eo (po->createEditorAndMakeActive());
         auto& vo = dynamic_cast<SensuAudioProcessorEditor*> (eo.get())->getView();
         vo.useManualClockForTesting();
         for (int k = 1; k <= 3; ++k)
@@ -1369,7 +1374,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             for (float width : { 0.0f, 6.0f })
             {
                 auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::width, width); });
-                std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+                std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
                 auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
                 v.useManualClockForTesting();
                 AudioBuffer<float> buf (2, block);
@@ -1426,7 +1431,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     for (float attack : { 12.0f, -8.0f, 0.0f })
     {
         auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::attack, attack); });
-        std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
         auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
         v.useManualClockForTesting();
         AudioBuffer<float> buf (2, block);
@@ -1453,7 +1458,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     // ================================================================ U22 LOUDNESS and MATCH
     {
         auto p = makeProc (block, [&] (SensuAudioProcessor& q) { setRaw (q, pid::width, 9.0f); setRaw (q, pid::attack, 9.0f); setRaw (q, pid::space, 6.0f); });
-        std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
         auto& v = dynamic_cast<SensuAudioProcessorEditor*> (e.get())->getView();
         v.useManualClockForTesting();
         double t = 1000.0;
@@ -1656,7 +1661,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             ph->apvts.getParameter (pid::width)->addListener (&widthGestures);
             HostListener host;
             ph->addListener (&host);
-            std::unique_ptr<AudioProcessorEditor> eh (ph->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> eh (ph->createEditorAndMakeActive());
             auto& vh = dynamic_cast<SensuAudioProcessorEditor*> (eh.get())->getView();
             vh.useManualClockForTesting();
             auto getH = [&] (const String& id) { auto* prm = ph->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1724,7 +1729,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // a move of the same control less than 0.4 s after the last is only one step with that one if nothing came in between
         {
             auto p4 = makeProc (block, nullptr);
-            std::unique_ptr<AudioProcessorEditor> e4 (p4->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e4 (p4->createEditorAndMakeActive());
             auto& v4 = dynamic_cast<SensuAudioProcessorEditor*> (e4.get())->getView();
             v4.useManualClockForTesting();
             auto width4 = [&] { auto* prm = p4->apvts.getParameter (pid::width); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1751,7 +1756,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     // ================================================================ U12 A / B (a new instance: B used for the first time)
     {
         auto p3 = makeProc (block, nullptr);
-        std::unique_ptr<AudioProcessorEditor> e3 (p3->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> e3 (p3->createEditorAndMakeActive());
         auto& v3 = dynamic_cast<SensuAudioProcessorEditor*> (e3.get())->getView();
         v3.useManualClockForTesting();
         auto get3 = [&] (const String& id) { auto* prm = p3->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1791,7 +1796,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (auto* prm : p2->getParameters())
             prm->addListener (&g2);
         {
-            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorAndMakeActive());
             auto& v2 = dynamic_cast<SensuAudioProcessorEditor*> (e2.get())->getView();
             auto& kn = *v2.lowMono;
             kn.mouseDown (mk (kn, kn.capCentre(), kn.capCentre(), 1, false, left));
@@ -1945,7 +1950,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // a second window: opens as the first, follows it at once, and may be closed right after a click
         {
             auto other = makeProc (block, nullptr);
-            std::unique_ptr<AudioProcessorEditor> eo (other->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> eo (other->createEditorAndMakeActive());
             auto& vo = dynamic_cast<SensuAudioProcessorEditor*> (eo.get())->getView();
             vo.useManualClockForTesting();
             check1 ("U23 a second window opens in Full like the first", vo.getShownView() == ViewId::Full && vo.lowMono->isVisible());
@@ -2274,7 +2279,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             pm->prepareToPlay (sr, block);
             for (const auto& [id, v] : cases.back().set)
                 setRaw (*pm, id, v);
-            std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> em (pm->createEditorAndMakeActive());
             auto& vm = dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView();
             vm.useManualClockForTesting();
             vm.tick (1000.0);
@@ -2295,7 +2300,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         auto pm = std::make_unique<SensuAudioProcessor>();
         pm->setPlayConfigDetails (1, 1, sr, block);
         pm->prepareToPlay (sr, block);
-        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorAndMakeActive());
         auto& vm = dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView();
         vm.useManualClockForTesting();
         vm.tick (1000.0);
@@ -2349,7 +2354,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                         ++texts;
                         const auto kind = kindOf (w, q);
                         // the sizes a web page would call 18, 15 ... px, at 100 %: the letters' square, not JUCE's height (a third more)
-                        const float least = kind == "name" || kind == "value" ? (simple ? 18.0f : 14.0f) : kind == "words" ? 15.0f : simple ? 14.0f : 13.0f;
+                        const float least = kind == "value" ? (simple ? 20.0f : 14.0f) : kind == "name" ? (simple ? 18.0f : 14.0f) : kind == "words" ? 15.0f : simple ? 14.0f : 13.0f;
                         if (smallest.count (kind) == 0 || q.em < smallest[kind].em)
                             smallest[kind] = q;
                         const bool isFaint = faint (q);
@@ -3043,13 +3048,20 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             Graphics g (img);
             drawFaceplate (g, pal(), panelLayout (vw));
         }
+        float widest = 0.0f;
+        auto hintAt = [&] (Point<float> pos)
+        {
+            const auto h = view->hintAt (pos);
+            widest = jmax (widest, textWidth (uiFont (kHintText), h));
+            return h;
+        };
         int without = 0, looked = 0;
         for (const auto& t : engraveLog())
         {
             if (t.group == "title")
                 continue;
             ++looked;
-            const auto h = view->hintAt (t.ink.getCentre());
+            const auto h = hintAt (t.ink.getCentre());
             if (h == MainView::defaultHint() || h.isEmpty())
             {
                 ++without;
@@ -3084,14 +3096,19 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             places.push_back ({ "an end of the bar", b.getCentre(), ko (u8"좌우가 얼마나") });
         if (! at.listenName.isEmpty())
             places.push_back ({ "the word LISTEN", at.listenName.getCentre(), "LISTEN" });
+        if (vw == ViewId::Full)
+            for (const auto& t : engraveLog())
+                if (t.text == "SIDES" || t.text == "CENTER")
+                    places.push_back ({ "the word " + t.text, t.ink.getCentre(), t.text });
         int wrong = 0;
         for (const auto& q : places)
-            if (const auto h = view->hintAt (q.at); ! h.startsWith (q.starts))
+            if (const auto h = hintAt (q.at); ! h.startsWith (q.starts))
             {
                 ++wrong;
                 say ("    " + q.what + ": " + h.substring (0, 40));
             }
         check1 (String ("U40 ") + viewName (vw) + ": the captions, numbers, words, rings and lamps have the hint of their control (" + String ((int) places.size()) + ", wrong: " + String (wrong) + ")", wrong == 0);
+        check1 (String ("U40 ") + viewName (vw) + ": the longest of these hints: " + String (widest, 0) + " of " + String (view->hintLabel.getWidth()) + " px, letters " + String (kWider, 2) + " times as wide fit", kWider * widest <= (float) view->hintLabel.getWidth());
         theme.setView (ViewId::Full);
         tickView (16.7);
     }
@@ -3134,6 +3151,66 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         theme.setScale (0.75f);
         theme.setScale (1.0f);
         tickView (5000.0);
+    }
+
+    // ================================================================ U42 the measuring itself: the same text, a fraction of a pixel lower, has the same contrast
+    {
+        Component page;
+        page.setSize (240, 60);
+        float least = 99.0f, most = 0.0f;
+        for (int i = 0; i < 16; ++i)
+        {
+            const auto pic = measure::look ([&] (Graphics& g)
+            {
+                g.fillAll (Colour (0xfff4eef1));
+                g.setColour (Colour (0xff33242b));
+                GlyphArrangement a;
+                a.addLineOfText (uiFont (19.0f), ko (u8"좌우 넓이 +6"), 20.0f, 30.0f + 0.25f * (float) i);
+                a.draw (g);
+            }, page, 2.0f);
+            for (const auto& t : pic.texts)
+            {
+                least = jmin (least, t.contrast);
+                most = jmax (most, t.contrast);
+            }
+        }
+        check1 ("U42 a text drawn at sixteen heights a quarter of a pixel apart: its contrast is measured as " + String (least, 2) + " to " + String (most, 2) + " : 1", least > 4.5f && most - least < 0.05f);
+    }
+
+    // ================================================================ U43 the middle of a capital letter is the middle of the line (on a Mac)
+    for (bool bold : { false, true })
+    {
+        // where the middle of an "H" lies in a box of 100 x 100, above (-) or below the box's own, in the size of the letters' square
+        auto middle = [] (const Font& font)
+        {
+            Image img (SoftwareImageType().create (Image::RGB, 100, 100, true));
+            {
+                Graphics g (img);
+                g.setColour (Colours::white);
+                g.setFont (font);
+                g.drawText ("H", Rectangle<int> (0, 0, 100, 100), Justification::centred, false);
+            }
+            const Image::BitmapData d (img, Image::BitmapData::readOnly);
+            int top = 100, bottom = 0;
+            for (int y = 0; y < 100; ++y)
+                for (int x = 0; x < 100; ++x)
+                    if (d.getPixelColour (x, y).getRed() > 128)
+                    {
+                        top = jmin (top, y);
+                        bottom = jmax (bottom, y + 1);
+                    }
+            return (0.5f * (float) (top + bottom) - 50.0f) / font.getHeightInPoints();
+        };
+        const auto options = FontOptions (uiTypefaceName(), 80.0f, bold ? Font::bold : Font::plain);
+        const Font plain (options), centred (centredOnCapitals (options)), used (uiFont (80.0f, bold));
+        const String label = String ("U43 ") + (bold ? "bold" : "plain");
+        check (label + ": the middle of a capital letter against the middle of its line, centred (font sizes; as it comes: " + String (middle (plain), 3) + ")", middle (centred), 0.0f, 0.012f);
+        check (label + " ... and the letters stay as large as they are", centred.getHeightInPoints(), plain.getHeightInPoints(), 0.01f);
+       #if JUCE_MAC
+        check (label + " ... the window's font on a Mac", middle (used), 0.0f, 0.012f);
+       #else
+        check (label + " ... the window's font on Windows is the system's as it comes", used.getAscent(), plain.getAscent(), 0.0f);
+       #endif
     }
 
     // ================================================================ U14 again after all that, and the gestures balance
@@ -3193,7 +3270,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         auto pm = std::make_unique<SensuAudioProcessor>();
         pm->setPlayConfigDetails (1, 1, sr, block);
         pm->prepareToPlay (sr, block);
-        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> em (pm->createEditorAndMakeActive());
         dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView().useManualClockForTesting();
         dynamic_cast<SensuAudioProcessorEditor*> (em.get())->getView().tick (1000.0);
         for (auto t : { ThemeId::Sakura, ThemeId::Dark })

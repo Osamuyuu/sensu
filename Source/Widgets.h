@@ -67,8 +67,10 @@ private:
     float shownDeg = 0.0f, speedDegPerS = 0.0f;
     bool animate = true, moved = false, gestureOpen = false;
     float wheelSum = 0.0f;                // trackpad (macOS)
-    int wheelUnits = 0;                   // messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
+    int wheelUnits = 0;                   // Windows: messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
+   #if JUCE_WINDOWS
     juce::int64 lastWheelMs = 0;
+   #endif
     bool ignoring = false;                // pressed with another button than the left one
     juce::ParameterAttachment attachment;
 };

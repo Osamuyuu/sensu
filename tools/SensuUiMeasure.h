@@ -188,8 +188,11 @@ inline Picture look (const std::function<void (juce::Graphics&)>& panel, juce::C
         t.bold = run.font.isBold();
         t.owner = run.owner;
 
-        // which pixels are the glyphs': drawn alone in the same way, white on black
-        const auto area = juce::Rectangle<float>::leftTopRightBottom (start.x - h, start.y - 1.3f * h, end.x + 2.0f * h, start.y + 0.6f * h).getSmallestIntegerContainer();
+        // which pixels are the glyphs': drawn alone in the same way, white on black. The renderer puts a line of text on whole
+        // pixels, and one that lies on exactly half a pixel on the even one of the two: the corner must be even as well, or the
+        // glyphs here lie one pixel beside those in the picture, and what is measured is the background
+        auto area = juce::Rectangle<float>::leftTopRightBottom (start.x - h, start.y - 1.3f * h, end.x + 2.0f * h, start.y + 0.6f * h).getSmallestIntegerContainer();
+        area = area.withLeft (area.getX() & ~1).withTop (area.getY() & ~1);
         juce::Image mask (juce::SoftwareImageType().create (juce::Image::RGB, area.getWidth(), area.getHeight(), true));
         {
             juce::LowLevelGraphicsSoftwareRenderer m (mask);
