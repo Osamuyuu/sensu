@@ -125,7 +125,7 @@ namespace
             q.centre = { x, 207.0f };
             q.size = 1.4f;
             q.scaleText = 21.0f;
-            q.valueText = 26.0f;
+            q.valueText = 29.0f;
             q.nameText = 28.0f;
             q.nameSpacing = 0.10f;
             q.well = across (x, 308.0f, 140.0f, 36.0f);
@@ -151,7 +151,7 @@ namespace
         auto name = [&] (float x) { return across (x, kNames, 150.0f, kNamesH); };
         auto words = [&] (float x) { return across (x, kWords, 172.0f, kWordsH); };
         auto well = [&] (float x) { return across (x, kThings - 18.0f, 120.0f, 36.0f); };
-        at.valueText = 24.0f;
+        at.valueText = 27.0f;
         at.nameText = 24.0f;
         at.loudness = well (kLoudnessX);
         at.loudnessName = name (kLoudnessX);
